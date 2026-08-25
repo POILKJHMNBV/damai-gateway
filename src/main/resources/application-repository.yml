@@ -1,9 +1,0 @@
-spring:
-  data:
-    redis:
-      host: 192.168.161.128
-      port: 6379
-      password: 1234
-      database: 0
-      timeout: 500
-      connect-timeout: 500

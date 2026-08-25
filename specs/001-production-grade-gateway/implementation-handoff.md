@@ -17,7 +17,7 @@ specs/001-production-grade-gateway/
 随后执行 $speckit-implement：
 - 严格按 tasks.md 的 phase 和 task ID 顺序实施。
 - 每完成一项，在 tasks.md 中将对应复选框改为 [x]。
-- 每个 phase 结束运行 ./mvnw verify，并修复失败后再进入下一阶段。
+- 每个 phase 结束运行 `mvn -B -ntp clean verify`，并修复失败后再进入下一阶段。
 - 不得引入 SNAPSHOT、阻塞 Feign、RestTemplate、Future.get、Thread.sleep、同步 Redis、普通 ThreadLocal 请求上下文或阻塞式 Semaphore acquire。
 - 不得通过关闭 Spring 版本兼容校验来解决版本冲突。
 - 不得记录 Token、私钥、解密后的敏感 Body。

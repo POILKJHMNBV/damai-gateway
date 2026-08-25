@@ -12,7 +12,7 @@ The fixed baseline is:
 - Spring Boot 3.3.0
 - Spring Cloud 2023.0.2
 - Spring Cloud Alibaba 2023.0.1.0
-- Maven 3.9.x
+- Maven 3.8.4 or newer in the 3.x line
 - Spring Cloud Gateway WebFlux
 
 Rules:

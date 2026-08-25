@@ -10,7 +10,7 @@
 | Spring Boot | 3.3.0 |
 | Spring Cloud | 2023.0.2 |
 | Spring Cloud Alibaba | 2023.0.1.0 |
-| 构建 | Maven 3.9.x |
+| 构建 | Maven 3.8.4–3.x（使用本机 `mvn`） |
 | 网关 | Spring Cloud Gateway WebFlux |
 
 该版本组合由仓库约束固定，Codex 不得自行升级。
@@ -23,7 +23,7 @@
 2. 将本包内容复制到仓库根目录。
 3. 保留原仓库 `specs/001-production-grade-gateway/` 中的所有规格文件。
 4. 保留本包新增的 `BASELINE-OVERRIDE.md`，它只覆盖旧规格中的 Java/Spring 版本选择。
-5. Windows 执行 `mvnw.cmd -B -ntp clean verify`；Linux/macOS 执行 `./mvnw -B -ntp clean verify`。
+5. 所有平台执行 `mvn -B -ntp clean verify`。
 6. 让 Codex先阅读 `AGENTS.md`，再按明确的 task ID 开发。
 
 ## 当前包含
@@ -94,16 +94,30 @@ com.damai.gateway
 默认 `local` profile 不连接 Nacos、Redis、Kafka 或 OAuth issuer：
 
 ```bash
-./mvnw spring-boot:run
+mvn spring-boot:run
 ```
 
-启用 Nacos 示例 profile：
+启用本机真实基础设施 profile：
 
 ```bash
-./mvnw spring-boot:run -Dspring-boot.run.profiles=nacos
+mvn spring-boot:run -Dspring-boot.run.profiles=real-infra
 ```
 
 环境变量示例见 `.env.example`。生产环境不得直接使用示例值。
+
+## 验证
+
+普通验证不依赖外部组件：
+
+```bash
+mvn -B -ntp clean verify
+```
+
+确认 Nacos、Redis、Kafka 端口可达并注入所需凭据环境变量后，执行真实基础设施冒烟测试：
+
+```bash
+mvn -B -ntp verify -Preal-infra
+```
 
 ## 给 Codex 的首轮任务建议
 

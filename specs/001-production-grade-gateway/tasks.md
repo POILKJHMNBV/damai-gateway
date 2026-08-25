@@ -5,9 +5,9 @@
 
 ## Phase 1 — Baseline, versions, build and governance
 
-- [ ] T001 读取当日官方兼容矩阵，验证 Spring Boot、Spring Cloud、Spring Cloud Alibaba/Nacos、Java 21 的最新互相兼容 GA 组合；在 `docs/adr/ADR-001-version-baseline.md` 记录证据和拒绝的组合。
+- [ ] T001 按 `BASELINE-OVERRIDE.md` 验证 Java 17、Spring Boot 3.3.0、Spring Cloud 2023.0.2、Spring Cloud Alibaba 2023.0.1.0 与本机 Maven 3.8.4+ 的固定组合；在 `docs/adr/ADR-001-version-baseline.md` 记录证据和风险。
 - [ ] T002 使用选定 BOM 创建最小启动测试，证明 Gateway、Nacos Discovery/Config、Reactive Redis 和 Actuator 可共同启动；不得使用 SNAPSHOT 或关闭 compatibility verifier。
-- [ ] T003 创建/校正 Maven Wrapper、父 POM、Java 21 compiler、UTF-8、reproducible build 和 Maven Enforcer 规则。
+- [ ] T003 校正父 POM、Java 17 compiler release、UTF-8、reproducible build 和 Maven Enforcer 规则；使用本机 `mvn`，不要求 Maven Wrapper。
 - [ ] T004 [P] 配置 Surefire/Failsafe、JaCoCo、ArchUnit、CycloneDX、OWASP/等效依赖扫描插件。
 - [ ] T005 [P] 配置 Spotless/Checkstyle、SpotBugs 或 Error Prone/NullAway（按 Boot 4 兼容性选择），禁止一次性格式化无关文件。
 - [ ] T006 创建 `src/main/java/com/damai/gateway/bootstrap/GatewayApplication.java` 和最小 `application.yml`。
@@ -168,7 +168,7 @@
 - [ ] T128 执行 Redis/Kafka/Nacos/credential service/IdP 故障演练，验证每条 failure policy。
 - [ ] T129 生成运维 Runbook：告警、路由回滚、credential rotation、Redis 故障、Kafka 积压、证书/JWK 问题。
 - [ ] T130 更新 README：本地启动、配置、开发、测试、部署和安全注意事项。
-- [ ] T131 运行 `./mvnw verify`、镜像扫描、集成测试、性能测试并将结果归档到 `build/reports` 或 CI artifacts。
+- [ ] T131 运行 `mvn -B -ntp clean verify`、镜像扫描、集成测试、性能测试并将结果归档到 `build/reports` 或 CI artifacts。
 - [ ] T132 对照 FR-001..FR-046、NFR-001..NFR-008 更新 traceability evidence，确保无未实现需求。
 - [ ] T133 运行 `$speckit-converge`；若追加任务，继续 Implement/Converge，直至无缺口。
 

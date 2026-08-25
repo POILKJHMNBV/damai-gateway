@@ -1,14 +1,3 @@
-dubbo:
-  application:
-    name: damai-gateway
-    qos-enable: true
-    qos-port: 22224
-  protocol:
-    name: tri
-    port: 20881
-  registry:
-    address: nacos://192.168.161.128:8848?username=nacos&password=nacos
-
 damai:
   api:
     # 校验token的路径

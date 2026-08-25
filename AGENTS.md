@@ -20,14 +20,12 @@ The baseline override wins only for runtime and dependency versions. Functional 
 - Spring Boot 3.3.0.
 - Spring Cloud 2023.0.2.
 - Spring Cloud Alibaba 2023.0.1.0.
-- Maven 3.9.x through `./mvnw` or `mvnw.cmd`.
+- Maven 3.8.4 or newer in the 3.x line, using the host `mvn` command.
 - Do not upgrade or downgrade these versions unless the user explicitly changes the baseline.
 
 ## Required commands
 
-- Linux/macOS: `./mvnw -B -ntp clean verify`
-- Windows: `mvnw.cmd -B -ntp clean verify`
-- SBOM: `./mvnw -B -ntp -Psbom clean verify`
+- All platforms: `mvn -B -ntp clean verify`
 
 Run `clean verify` after every coherent task slice. Never report completion when it fails.
 
