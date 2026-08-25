@@ -1,0 +1,79 @@
+spring:
+  cloud:
+    gateway:
+      enabled: true
+      discovery:
+        locator:
+          enabled: true
+      routes:
+        - id: ${prefix.distinction.name:damai}-base-data
+          uri: lb://${prefix.distinction.name:damai}-base-data
+          predicates:
+            - Path=/damai/basedata/**
+          filters:
+            - StripPrefix=2
+          metadata:
+            title: 基础数据服务
+
+        - id: ${prefix.distinction.name:damai}-customize
+          uri: lb://${prefix.distinction.name:damai}-customize
+          predicates:
+            - Path=/damai/customize/**
+          filters:
+            - StripPrefix=2
+          metadata:
+            title: 定制化服务
+
+        - id: ${prefix.distinction.name:damai}-job
+          uri: lb://${prefix.distinction.name:damai}-job
+          predicates:
+            - Path=/damai/job/**
+          filters:
+            - StripPrefix=2
+          metadata:
+            title: 任务执行服务
+
+        - id: ${prefix.distinction.name:damai}-order
+          uri: lb://${prefix.distinction.name:damai}-order
+          predicates:
+            - Path=/damai/order/**
+          filters:
+            - StripPrefix=2
+          metadata:
+            title: 订单服务
+
+        - id: ${prefix.distinction.name:damai}-pay
+          uri: lb://${prefix.distinction.name:damai}-pay
+          predicates:
+            - Path=/damai/pay/**
+          filters:
+            - StripPrefix=2
+          metadata:
+            title: 支付服务
+
+        - id: ${prefix.distinction.name:damai}-program
+          uri: lb://${prefix.distinction.name:damai}-program
+          predicates:
+            - Path=/damai/program/**
+          filters:
+            - StripPrefix=2
+          metadata:
+            title: 节目服务
+
+        - id: ${prefix.distinction.name:damai}-user
+          uri: lb://${prefix.distinction.name:damai}-user
+          predicates:
+            - Path=/damai/user/**
+          filters:
+            - StripPrefix=2
+          metadata:
+            title: 用户服务
+
+        - id: ${prefix.distinction.name:damai}-admin
+          uri: lb://${prefix.distinction.name:damai}-admin
+          predicates:
+            - Path=/damai/admin/**
+          filters:
+            - StripPrefix=2
+          metadata:
+            title: 监听服务

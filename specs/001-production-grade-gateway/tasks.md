@@ -1,0 +1,191 @@
+# Tasks: Production-Grade Damai API Gateway
+
+**Input**: `spec.md`, `clarify.md`, `plan.md`, `research.md`, `data-model.md`, `contracts/*`  
+**Rule**: `[P]` 可与同阶段其他 `[P]` 任务并行；`[USx]` 映射到 spec 用户场景。除明确说明外，路径相对于仓库根目录。
+
+## Phase 1 — Baseline, versions, build and governance
+
+- [ ] T001 读取当日官方兼容矩阵，验证 Spring Boot、Spring Cloud、Spring Cloud Alibaba/Nacos、Java 21 的最新互相兼容 GA 组合；在 `docs/adr/ADR-001-version-baseline.md` 记录证据和拒绝的组合。
+- [ ] T002 使用选定 BOM 创建最小启动测试，证明 Gateway、Nacos Discovery/Config、Reactive Redis 和 Actuator 可共同启动；不得使用 SNAPSHOT 或关闭 compatibility verifier。
+- [ ] T003 创建/校正 Maven Wrapper、父 POM、Java 21 compiler、UTF-8、reproducible build 和 Maven Enforcer 规则。
+- [ ] T004 [P] 配置 Surefire/Failsafe、JaCoCo、ArchUnit、CycloneDX、OWASP/等效依赖扫描插件。
+- [ ] T005 [P] 配置 Spotless/Checkstyle、SpotBugs 或 Error Prone/NullAway（按 Boot 4 兼容性选择），禁止一次性格式化无关文件。
+- [ ] T006 创建 `src/main/java/com/damai/gateway/bootstrap/GatewayApplication.java` 和最小 `application.yml`。
+- [ ] T007 创建 `application-local.yml`、`application-test.yml`、`application-prod.yml`，真实秘密只允许环境/secret reference。
+- [ ] T008 创建 `docs/architecture/architecture.md`，同步 plan 中包边界、Filter 顺序和信任边界图。
+- [ ] T009 创建项目级 `AGENTS.md` 或补充现有文件，写入非阻塞、安全、测试和变更边界规则。
+- [ ] T010 建立 CI 基础流水线：编译、单元测试、架构测试、集成测试分层执行。
+
+## Phase 2 — Domain, application ports and architecture enforcement
+
+- [ ] T011 [P] 创建 `domain/routing` 中 `RoutePolicyBundle`、`GatewayRoutePolicy`、`ProtocolPolicy`、`LegacyCompatibility` 不可变模型。
+- [ ] T012 [P] 创建 `domain/access` 中 `AuthenticationMode`、`SecurityPolicy`、`AccessRequest`、`AuthenticatedPrincipal`、`AccessDecision`。
+- [ ] T013 [P] 创建 `domain/access` 中 `ChannelCredentialSet`、credential version/status/value objects，不在 `toString` 暴露秘密。
+- [ ] T014 [P] 创建 `domain/traffic` 中 `TrafficIdentity`、`TrafficPolicy`、`TrafficDecision`、`BackendFailureMode`。
+- [ ] T015 [P] 创建 `domain/routing`/`release` 中 `ResiliencePolicy`、`CanaryPolicy`、`ReleaseTarget`。
+- [ ] T016 [P] 创建 `domain/audit/GatewayAuditEvent` 和事件类型/decision code 枚举。
+- [ ] T017 创建 application ports：`RoutePolicySource`, `RuntimeSnapshotStore`, `ChannelCredentialProvider`, `LegacySessionRepository`, `ReplayNonceStore`, `RateLimitEngine`, `AuditEventPublisher`, `SecretProvider`。
+- [ ] T018 创建 application services 的空实现骨架：route validation/activation、access orchestration、traffic decision、canary decision、audit orchestration。
+- [ ] T019 [P] 创建 ArchUnit 测试，禁止 domain/application 依赖 WebFlux、Gateway、Redis、Kafka、Nacos、WebClient 和 infrastructure。
+- [ ] T020 [P] 创建 ArchUnit/静态规则，禁止生产代码使用 `RestTemplate`、OpenFeign、`Future.get`、`Thread.sleep`、同步 RedisTemplate 和普通请求 ThreadLocal。
+- [ ] T021 为 T011–T018 的 value object、校验和 decision 编写单元测试。
+
+## Phase 3 — Route policy bundle, Nacos and atomic runtime snapshot [US1]
+
+- [ ] T022 [US1] 将 `contracts/route-policy.schema.json` 复制到 resources，并实现 schema 校验器。
+- [ ] T023 [US1] 实现语义校验：唯一 routeId、引用存在、URI scheme 白名单、路径冲突、Discovery Locator 禁止、streaming/crypto/cache 冲突。
+- [ ] T024 [US1] 实现重试安全校验：非幂等 method 默认禁止 retry，启用时要求 idempotency policy。
+- [ ] T025 [US1] 实现 `GatewayRuntimeSnapshot` 不可变对象和 `AtomicReference` 激活器；每请求固定 snapshot version。
+- [ ] T026 [US1] 实现 `NacosRoutePolicySource`，使用 `spring.config.import`/监听机制，不使用 bootstrap.yml 旧机制。
+- [ ] T027 [US1] 实现 classpath/local file policy source，支持本地开发和 Nacos 灾备。
+- [ ] T028 [US1] 实现 checksum 验证、last-known-good 持久化和启动恢复；文件权限和敏感字段处理符合安全要求。
+- [ ] T029 [US1] 实现 Nacos 更新失败/非法 bundle 保留旧 snapshot，并发布指标、日志和审计事件。
+- [ ] T030 [US1] 实现从 `GatewayRoutePolicy` 生成 Spring `RouteDefinition`/RouteLocator 的适配器，只暴露显式白名单路由。
+- [ ] T031 [US1] 支持 `/damai/{service}/**` 与 `StripPrefix=2` 的配置示例，不硬编码具体服务。
+- [ ] T032 [US1] 编写 bundle schema、冲突、原子切换、LKG 恢复和错误更新集成测试。
+
+## Phase 4 — HTTP boundary, error model and observability baseline [US2][US7]
+
+- [ ] T033 [P] [US7] 实现 `GatewayProblemDetailFactory` 和 `contracts/problem-details.schema.json` 契约测试。
+- [ ] T034 [US2] 实现 `TrustedProxyAndHeaderSanitizationFilter`：删除 no_verify、X-Internal-*、X-User-* 及配置的内部头。
+- [ ] T035 [US2] 实现可信代理解析器，只接受配置代理链产生的 Forwarded/X-Forwarded 信息。
+- [ ] T036 [US7] 实现 W3C traceparent 透传、requestId 生成和 Reactor/Micrometer context 绑定。
+- [ ] T037 [US2] 配置全局/route CORS 白名单，禁止 `* + credentials` 组合。
+- [ ] T038 [US2] 实现 Header、URI、query、Body 大小和 Content-Type 边界；使用框架 RequestSize 能力和受控 Body 读取。
+- [ ] T039 [US2] 配置 SecureHeaders 基线和 route 级 CSP/Permissions-Policy 覆盖。
+- [ ] T040 [US7] 实现全局异常处理：400/401/403/404/409/413/415/429/502/503/504 正确状态。
+- [ ] T041 [US7] 实现 route 级 Legacy Error Envelope 兼容转换，默认不改变标准 HTTP status。
+- [ ] T042 [US7] 接入 Gateway/Micrometer/Prometheus 指标，禁止 raw path、userId、IP 高基数标签。
+- [ ] T043 [US7] 实现结构化访问日志与敏感 Header 脱敏，默认不记录 Body/Token/secret。
+- [ ] T044 [US7] 接入 Micrometer Tracing/OTLP，span 仅增加 routeId、policyVersion、decisionCode 等安全属性。
+- [ ] T045 编写 Header 伪造、代理 IP、CORS、Body limit、错误状态和日志脱敏测试。
+
+## Phase 5 — JWT, legacy authentication, authorization and identity propagation [US2]
+
+- [ ] T046 [US2] 配置 Reactive Spring Security OAuth2 Resource Server JWT，验证 issuer、audience、exp、nbf 和签名。
+- [ ] T047 [US2] 实现 claim → `AuthenticatedPrincipal` 映射器和可配置 userId/roles/scopes claim。
+- [ ] T048 [US2] 实现 route policy authorization manager，支持 PUBLIC/JWT/LEGACY_SESSION/JWT_OR_LEGACY。
+- [ ] T049 [US2] 实现 scope/role 校验和稳定 decisionCode。
+- [ ] T050 [US2] 实现 `ReactiveLegacySessionRepository`，使用 Reactive Redis，不阻塞 Event Loop。
+- [ ] T051 [US2] 实现旧 Token 解析/验证 adapter；默认关闭，只在兼容路由启用。
+- [ ] T052 [US2] 实现认证选择器：JWT 优先规则、错误合并和禁止降级绕过。
+- [ ] T053 [US2] 实现 `TrustedIdentityPropagationFilter`，覆盖内部身份 Header 并附带内部签名或 TokenRelay。
+- [ ] T054 [US2] 实现内部签名 key rotation/SecretProvider 适配器，禁止将 key 写入配置和日志。
+- [ ] T055 [US2] 增加 legacy auth 使用率和失败原因指标，支持未来下线。
+- [ ] T056 [US2] 编写 JWK 轮换、过期/错误 audience、scope/role、旧 session、伪造身份 Header 和绕过回归测试。
+
+## Phase 6 — Channel credentials, signature, replay and payload crypto [US3]
+
+- [ ] T057 [US3] 实现 Caffeine L1 credential cache，设置最大条目、TTL、刷新和统计。
+- [ ] T058 [US3] 实现 Reactive Redis L2 credential cache，序列化不保存可避免的明文秘密。
+- [ ] T059 [US3] 实现 WebClient L3 credential service adapter，配置 timeout/circuit breaker/bulkhead。
+- [ ] T060 [US3] 实现 credential single-flight，防止并发 cache miss 击穿。
+- [ ] T061 [US3] 实现 active/previous credential version 与 grace window 轮换逻辑。
+- [ ] T062 [US3] 实现 `CanonicalRequestBuilder`，规范 method/path/query/selected headers/timestamp/nonce/body digest。
+- [ ] T063 [US3] 实现 signature verifier，使用配置算法白名单，禁止弱算法和降级。
+- [ ] T064 [US3] 实现 Reactive Redis nonce store，原子 `put-if-absent + TTL`；重复/过期返回 409/403 明确 code。
+- [ ] T065 [US3] 实现 `LEGACY_V1` request decrypt/response encrypt adapter，独立包并增加弃用指标。
+- [ ] T066 [US3] 实现 `HYBRID_V2` AES-GCM request decrypt：IV、tag、AAD、wrapped key 和大小限制验证。
+- [ ] T067 [US3] 实现 `HYBRID_V2` response encrypt，只对允许 Content-Type/大小/非流式路由执行。
+- [ ] T068 [US3] 为 CPU 密集 crypto 创建 bounded scheduler/bulkhead，验证取消和超时释放资源。
+- [ ] T069 [US3] 实现 channel/security metadata 解析，禁止客户端通过 Header 改变 route 的 signature/encryption requirement。
+- [ ] T070 [US3] 编写 canonicalization 金样测试、nonce 并发测试、credential 轮换、篡改、错误 tag、超大 Body、旧/新协议互操作测试。
+
+## Phase 7 — Distributed rate limiting, local bulkhead and risk events [US4]
+
+- [ ] T071 [US4] 设计并版本化 Redis key 格式，避免可注入分隔符和无限 key cardinality。
+- [ ] T072 [US4] 实现 Reactive Redis Lua token bucket，返回 allowed/remaining/retryAfter。
+- [ ] T073 [US4] 实现多时间窗口 quota Lua 或单次原子批处理，避免多次非原子往返。
+- [ ] T074 [US4] 实现 route/channel/principal/IP/device 可组合 KeyResolver，缺 key 行为由策略决定。
+- [ ] T075 [US4] 实现 FAIL_OPEN、FAIL_CLOSED、LOCAL_FALLBACK，并为敏感 route 提供安全默认。
+- [ ] T076 [US4] 实现本地 fallback limiter，明确仅为每实例近似限制并限制缓存大小。
+- [ ] T077 [US4] 实现 Reactor 兼容 local bulkhead/并发隔离；不得在 Event Loop 阻塞获取许可。
+- [ ] T078 [US4] 实现临时 blocklist/allowlist 策略和 Reactive Redis adapter。
+- [ ] T079 [US4] 限流拒绝返回 429、Retry-After、policyId/decisionCode，兼容模式按 route 转换 Body。
+- [ ] T080 [US4] 实现 `GatewayAuditEventPublisher` Kafka adapter，有界 buffer、发送 timeout、失败指标和不阻塞策略。
+- [ ] T081 [US4] 发布 rate-limit、blocklist、degraded-allow 等安全审计事件，敏感标识哈希/脱敏。
+- [ ] T082 [US4] 编写 Lua 并发原子性、Redis timeout 三种 failure mode、bulkhead 取消/超时/许可释放和 429 契约测试。
+
+## Phase 8 — Timeout, circuit breaker, retry and fallback [US5]
+
+- [ ] T083 [US5] 配置 Reactor Netty 全局 connect/response timeout 和连接池上限。
+- [ ] T084 [US5] 实现 route 级 timeout metadata adapter，并验证非法/无限 timeout 被拒绝。
+- [ ] T085 [US5] 接入 Spring Cloud CircuitBreaker Reactor Resilience4j，按稳定 route/policy 名称配置。
+- [ ] T086 [US5] 实现 circuit breaker fallback handler，输出受控 503/Problem Details。
+- [ ] T087 [US5] 实现 retry policy adapter：默认 GET/HEAD/OPTIONS，最大尝试、总预算、backoff/jitter。
+- [ ] T088 [US5] 非幂等 retry 必须检查 route explicit flag 和 `Idempotency-Key`，否则配置校验失败。
+- [ ] T089 [US5] 禁止对 streaming/WebSocket/SSE 和超阈值 Body 启用 retry。
+- [ ] T090 [US5] 接入 timeout/circuit/retry/fallback 指标和 trace event。
+- [ ] T091 [US5] 使用 mock downstream 测试 connection reset、slow response、5xx、half-open、retry exhaustion 和取消传播。
+
+## Phase 9 — Canary routing, streaming, cache and docs [US6]
+
+- [ ] T092 [US6] 实现 `CanaryPolicyEvaluator`：白名单优先、basis-point 百分比、稳定 salt/version。
+- [ ] T093 [US6] 实现稳定 identity 选择和 hash；缺少 identity 默认 stable target。
+- [ ] T094 [US6] 实现基于服务实例 metadata 的 `ServiceInstanceListSupplier`/LoadBalancer 过滤。
+- [ ] T095 [US6] 灰度结果写 exchange attributes/Reactor Context，不使用 ThreadLocal。
+- [ ] T096 [US6] 实现灰度快速归零和配置刷新测试，验证同一 identity 稳定命中。
+- [ ] T097 实现 protocol routing：WebSocket、SSE、文件上传下载、streaming 标记和 Body filter bypass。
+- [ ] T098 实现匿名 GET route opt-in local response cache；认证/private/no-store 响应禁止缓存。
+- [ ] T099 实现 cache key 安全策略，禁止 Authorization/Cookie 泄漏和无界变体。
+- [ ] T100 实现受保护 OpenAPI 聚合/代理，服务白名单、timeout、缓存和生产关闭开关。
+- [ ] T101 编写 WebSocket/SSE/大文件流式测试，证明不聚合全量响应并保持 backpressure。
+
+## Phase 10 — Management plane, health and configuration operations [US1][US7]
+
+- [ ] T102 [US7] 配置独立 management port 和 Spring Security 管理链，只暴露必要 Actuator 端点。
+- [ ] T103 [US7] 实现 liveness（仅进程内部）、readiness（有效策略/关键依赖）和 startup probes。
+- [ ] T104 [US1] 实现 `GET /internal/gateway/status`、routes、policies 只读端点。
+- [ ] T105 [US1] 实现 `POST /internal/gateway/policies/validate`，只校验不激活。
+- [ ] T106 [US1] 实现 `POST /internal/gateway/policies/refresh`，要求管理 scope、审计和幂等保护。
+- [ ] T107 [US7] 管理 API 绑定网络限制/mTLS 或可信代理规则，禁止从公网普通 route 访问。
+- [ ] T108 [US7] 实现配置版本、last-known-good、最近刷新失败和依赖状态指标。
+- [ ] T109 编写管理认证、端口隔离、health 语义、非法 refresh 和审计测试。
+
+## Phase 11 — Supply chain, container and Kubernetes production assets
+
+- [ ] T110 创建多阶段 `Dockerfile`，使用非 root 用户、最小 runtime、固定基础镜像 digest 策略。
+- [ ] T111 创建 `.dockerignore`，确保源码秘密、IDE 文件、测试数据和 Git 元数据不进入镜像。
+- [ ] T112 创建 Helm chart/Kubernetes manifests：Deployment、Service、ConfigMap、Secret refs。
+- [ ] T113 配置 requests/limits、HPA、PDB、anti-affinity/topology spread 和滚动策略。
+- [ ] T114 配置 readOnlyRootFilesystem、drop capabilities、seccomp、non-root、临时卷。
+- [ ] T115 配置 liveness/readiness/startup、preStop、graceful shutdown 和 termination grace period。
+- [ ] T116 创建 NetworkPolicy：Ingress→Gateway、Gateway→Nacos/Redis/Kafka/IdP/services/OTLP，管理端口仅监控网段。
+- [ ] T117 创建示例 Secret/Vault/KMS 接入文档，示例值全部为占位符。
+- [ ] T118 CI 生成 CycloneDX SBOM，执行依赖与容器扫描并设置严重级别门禁。
+- [ ] T119 CI 增加 secret scanning、许可证检查和构建产物 checksum/provenance。
+- [ ] T120 编写 Docker/Kubernetes smoke test、滚动升级、Pod kill 和配置回滚演练脚本。
+
+## Phase 12 — Performance, failure, security and final quality gates
+
+- [ ] T121 创建 k6/Gatling 场景：普通代理+JWT cache hit，输出 p50/p95/p99、RPS、错误、CPU、内存。
+- [ ] T122 创建签名+nonce+解密+分布式限流场景，验证 NFR-002 crypto 延迟。
+- [ ] T123 创建 burst、30 分钟 soak、连接中断和优雅停机场景。
+- [ ] T124 验证单实例 4 vCPU 基准达到 NFR-003；未达到时先 profile/JFR 优化，再记录经批准的目标调整。
+- [ ] T125 执行 Event Loop 阻塞检测；优先 BlockHound，若不兼容则使用 JFR/线程断言替代并记录 ADR。
+- [ ] T126 执行内存/Body 聚合测试，证明超大/streaming 请求不会造成无界内存增长。
+- [ ] T127 执行安全回归：no_verify、伪造身份头、伪造 Forwarded、replay、签名篡改、算法降级、CORS、Actuator 暴露。
+- [ ] T128 执行 Redis/Kafka/Nacos/credential service/IdP 故障演练，验证每条 failure policy。
+- [ ] T129 生成运维 Runbook：告警、路由回滚、credential rotation、Redis 故障、Kafka 积压、证书/JWK 问题。
+- [ ] T130 更新 README：本地启动、配置、开发、测试、部署和安全注意事项。
+- [ ] T131 运行 `./mvnw verify`、镜像扫描、集成测试、性能测试并将结果归档到 `build/reports` 或 CI artifacts。
+- [ ] T132 对照 FR-001..FR-046、NFR-001..NFR-008 更新 traceability evidence，确保无未实现需求。
+- [ ] T133 运行 `$speckit-converge`；若追加任务，继续 Implement/Converge，直至无缺口。
+
+## Dependencies and execution order
+
+- T001–T010 是全部工作的前置。
+- T011–T021 为所有业务 phase 的领域/端口基础。
+- T022–T032 路由 snapshot 完成后，后续 Filter 才可从稳定 policy 读取配置。
+- T033–T045 HTTP 边界必须先于认证和 crypto 上线。
+- T046–T056 必须先于 T057–T070 中依赖 principal/channel 的策略。
+- T071–T091 可以在认证/crypto 完成后由不同 Agent 并行开发，但共享 Filter 顺序和 Problem Details 契约。
+- T092–T109 依赖 route snapshot 和 security foundation。
+- T110–T120 可在核心功能稳定后并行。
+- T121–T133 必须在全部功能合并后执行。
+
+## Parallelization guidance
+
+- 可并行：T011–T016、T019–T020；T033/T042/T043/T044；T057–T060；T072–T078；T110–T119。
+- 不可由多个 Agent 同时修改：runtime snapshot 激活器、全局 Filter order 常量、SecurityWebFilterChain、主 `application.yml`、route schema。
+- 子 Agent 可做只读审计、测试编写和独立 adapter；主 Agent 负责集成。

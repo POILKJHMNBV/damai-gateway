@@ -1,0 +1,153 @@
+openapi: 3.1.0
+info:
+  title: Production Gateway Internal Management API
+  version: 1.0.0
+  description: Internal-only API. Requires management scope and network/mTLS restrictions.
+servers:
+  - url: https://gateway-management.internal
+security:
+  - oauth2: [gateway.manage]
+paths:
+  /internal/gateway/status:
+    get:
+      operationId: getGatewayStatus
+      responses:
+        '200':
+          description: Current runtime status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GatewayStatus'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /internal/gateway/routes:
+    get:
+      operationId: listActiveRoutes
+      responses:
+        '200':
+          description: Sanitized active route list
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: '#/components/schemas/RouteSummary' }
+  /internal/gateway/policies/validate:
+    post:
+      operationId: validatePolicyBundle
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Validation result; does not activate
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ValidationResult' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+  /internal/gateway/policies/refresh:
+    post:
+      operationId: refreshPolicyBundle
+      parameters:
+        - in: header
+          name: Idempotency-Key
+          required: true
+          schema: { type: string, minLength: 8, maxLength: 128 }
+      responses:
+        '202':
+          description: Refresh accepted
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RefreshAccepted' }
+        '409':
+          description: Refresh already in progress or version conflict
+        '503':
+          description: Policy source unavailable
+components:
+  securitySchemes:
+    oauth2:
+      type: oauth2
+      flows:
+        clientCredentials:
+          tokenUrl: https://identity.example.invalid/oauth2/token
+          scopes:
+            gateway.manage: Manage gateway configuration
+  responses:
+    Unauthorized:
+      description: Not authenticated
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ProblemDetail' }
+    Forbidden:
+      description: Not authorized
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ProblemDetail' }
+    BadRequest:
+      description: Invalid bundle
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/ProblemDetail' }
+  schemas:
+    GatewayStatus:
+      type: object
+      required: [status, policyVersion, policyChecksum, startedAt]
+      properties:
+        status: { type: string, enum: [UP, DEGRADED, DOWN] }
+        policyVersion: { type: string }
+        policyChecksum: { type: string }
+        startedAt: { type: string, format: date-time }
+        lastRefreshAt: { type: string, format: date-time }
+        lastRefreshFailureCode: { type: string }
+        dependencies:
+          type: object
+          additionalProperties: { type: string }
+    RouteSummary:
+      type: object
+      required: [routeId, uriScheme, paths, enabled]
+      properties:
+        routeId: { type: string }
+        uriScheme: { type: string }
+        serviceId: { type: string }
+        paths: { type: array, items: { type: string } }
+        enabled: { type: boolean }
+        securityMode: { type: string }
+        policyVersion: { type: string }
+    ValidationResult:
+      type: object
+      required: [valid, checksum, violations]
+      properties:
+        valid: { type: boolean }
+        version: { type: string }
+        checksum: { type: string }
+        violations:
+          type: array
+          items:
+            type: object
+            required: [code, path, message]
+            properties:
+              code: { type: string }
+              path: { type: string }
+              message: { type: string }
+    RefreshAccepted:
+      type: object
+      required: [operationId, status]
+      properties:
+        operationId: { type: string, format: uuid }
+        status: { type: string, enum: [ACCEPTED] }
+    ProblemDetail:
+      type: object
+      required: [type, title, status, code, traceId, timestamp]
+      properties:
+        type: { type: string, format: uri-reference }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string, format: uri-reference }
+        code: { type: string }
+        traceId: { type: string }
+        requestId: { type: string }
+        routeId: { type: string }
+        timestamp: { type: string, format: date-time }

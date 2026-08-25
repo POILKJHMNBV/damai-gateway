@@ -1,0 +1,30 @@
+server:
+  port: 6085
+
+spring:
+  profiles:
+    include: repository,route,infra
+    active: dev
+  application:
+    name: damai-gateway
+  cloud:
+    nacos:
+      discovery:
+        server-addr: 192.168.161.128:8848  # Nacos服务地址
+      config:
+        server-addr: 192.168.161.128:8848
+        file-extension: yaml
+        group: DEFAULT_GROUP
+      username: nacos
+      password: nacos
+  config:
+    import:
+      - optional:nacos:${spring.application.name}-${spring.profiles.active}.${spring.cloud.nacos.config.file-extension}
+#  cloud:
+#    nacos:
+#      discovery:
+#        server-addr: 192.168.161.128:8848
+#        username: nacos
+#        password: nacos
+#        metadata:
+#          gray : false

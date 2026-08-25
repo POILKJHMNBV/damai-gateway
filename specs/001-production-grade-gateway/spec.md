@@ -1,0 +1,236 @@
+# Feature Specification: Production-Grade Damai API Gateway
+
+**Feature Branch**: `001-production-grade-gateway`  
+**Created**: 2026-08-25  
+**Status**: Ready for implementation  
+**Input**: 从零实现一个生产级 API Gateway，保留原网关的路由、服务发现、渠道验签、报文加解密、登录校验、接口限流、灰度路由、审计、文档聚合等能力；补齐现代网关常用能力；消除旧实现中的安全绕过、阻塞调用、ThreadLocal、错误限流、过度聚合响应体、错误 HTTP 语义等问题。
+
+## 1. Scope
+
+### 1.1 In scope
+
+- 基于 Spring Cloud Gateway Server WebFlux 的独立网关服务。
+- Nacos 服务发现与配置中心适配，提供本地静态配置回退。
+- 版本化、可校验、可原子切换、可回滚的动态路由与策略配置。
+- OAuth 2.0 Resource Server JWT 认证，以及兼容旧系统的 Redis Session/Legacy Token 认证适配器。
+- 路由级 RBAC/Scope 授权。
+- 渠道凭证缓存、请求验签、防重放、请求解密与响应加密。
+- 原有加密协议兼容模式与新的混合加密协议。
+- 多维度分布式限流、本地并发隔离、超时、熔断、安全重试与降级。
+- 灰度/金丝雀路由、稳定分桶和白名单路由。
+- 标准 HTTP 错误状态、Problem Details 错误响应，以及按路由启用的旧响应包装兼容模式。
+- W3C Trace Context、结构化日志、Prometheus 指标、OpenTelemetry/Micrometer Tracing。
+- Kafka 异步审计事件。
+- Actuator 管理面隔离、内部管理 API、OpenAPI 文档聚合。
+- WebSocket、SSE、文件上传下载与普通流式响应的安全透传。
+- Docker、Kubernetes/Helm、CI、安全扫描、SBOM、性能压测和故障测试。
+
+### 1.2 Out of scope
+
+- 自建 OAuth 2.0/OIDC 授权服务器。
+- 在 Java 网关中实现完整商业 WAF、DDoS 清洗或高级 Bot 检测；这些能力应由 CDN、云 WAF、Ingress 或 Service Mesh 提供。
+- 图形化路由管理后台。
+- 在网关中保存业务订单、节目、用户等业务数据。
+- 在网关中实现业务幂等；网关只约束重试行为并透传 `Idempotency-Key`。
+- 对 gRPC、Dubbo 等非 HTTP 协议进行协议转换；首版只支持 HTTP/1.1、HTTP/2、WebSocket 和 SSE。
+
+## 2. User Scenarios & Acceptance
+
+### US1 — Operator publishes routes safely (Priority P1)
+
+运维人员能够通过 Nacos 或受保护的管理端点发布路由/策略包。网关必须先校验配置，只有完整有效的版本才可原子生效；无效版本不得影响当前流量，重启后可恢复最后一个有效版本。
+
+**Acceptance**
+
+1. 新策略包通过 JSON Schema 和语义校验后才可激活。
+2. 激活过程对请求不可见，任何时刻只使用完整的旧版本或完整的新版本。
+3. 拉取失败或新版本无效时继续使用 last-known-good 版本并告警。
+4. 可查看当前生效版本、校验结果和最近失败原因。
+
+### US2 — Client accesses a protected API (Priority P1)
+
+客户端访问受保护路由时，网关清除伪造的内部头、验证 JWT 或旧 Token/Session、检查角色/Scope、生成可信身份上下文并转发下游。
+
+**Acceptance**
+
+1. 客户端自带的 `X-Internal-*`、`X-User-*`、旧 `no_verify` 等头会被删除。
+2. 不存在任何由外部 Header 控制的免鉴权路径。
+3. JWT 验证签名、issuer、audience、exp、nbf；JWK 可轮换。
+4. 旧 Token 模式只在显式配置的兼容路由启用。
+5. 未认证返回 401，无权限返回 403，不使用 HTTP 200 表示安全错误。
+
+### US3 — Partner sends signed/encrypted requests (Priority P1)
+
+第三方渠道能够按渠道凭证签名并加密请求。网关验证渠道、时间戳、nonce 和签名，解密业务体；响应按路由策略选择明文、旧协议加密或新协议加密。
+
+**Acceptance**
+
+1. nonce 在有效窗口内只能使用一次。
+2. 时间戳超出允许偏差时拒绝请求。
+3. 签名覆盖规范化后的方法、路径、查询、时间戳、nonce、内容摘要和渠道标识。
+4. 凭证支持版本号、启用时间、过渡期和轮换。
+5. 超大请求、流式请求、WebSocket/SSE 不允许进入全量 Body 聚合加密流程。
+
+### US4 — Traffic spike is contained (Priority P1)
+
+系统在抢票高峰时按照 route、channel、principal、IP、device 等维度组合限流，并使用本地并发隔离保护事件循环和下游。
+
+**Acceptance**
+
+1. Redis Lua 原子执行分布式令牌桶/配额判断。
+2. 每个策略明确 `FAIL_OPEN`、`FAIL_CLOSED` 或 `LOCAL_FALLBACK`。
+3. 默认缺少限流 key 时拒绝敏感路由，而不是静默放行。
+4. 并发隔离不阻塞 Netty Event Loop，许可在响应式链终止时释放。
+5. 限流返回 429、`Retry-After` 和可追踪的策略编号。
+
+### US5 — Downstream failure is isolated (Priority P1)
+
+下游超时、连接失败或错误率升高时，网关按照路由策略执行连接/响应超时、熔断和降级；仅对安全、幂等请求执行有限重试。
+
+**Acceptance**
+
+1. GET/HEAD 等幂等方法可按策略重试；POST 默认不重试。
+2. POST 只有显式策略、`Idempotency-Key` 和可证明安全时才允许重试。
+3. 熔断、超时和重试均有 route 级指标。
+4. 降级响应保留正确 HTTP 状态和 traceId。
+
+### US6 — Canary traffic is deterministic (Priority P2)
+
+运维人员能够按用户、设备、渠道、Header 白名单或百分比配置灰度路由；同一稳定标识在策略版本不变时持续命中同一组。
+
+**Acceptance**
+
+1. 使用稳定哈希，不使用 ThreadLocal 保存请求上下文。
+2. 灰度信息放入 `ServerWebExchange` attributes/Reactor Context。
+3. 缺少稳定标识时按明确回退规则处理。
+4. 可快速将灰度比例切回 0%，无需重启。
+
+### US7 — Operations can observe and diagnose the gateway (Priority P1)
+
+运维人员能够通过指标、日志、Trace 和健康检查定位路由、认证、限流、熔断、配置刷新和下游问题。
+
+**Acceptance**
+
+1. 暴露低基数 route 级指标，不把原始 URL、userId、IP 作为默认标签。
+2. 日志为结构化 JSON，包含 traceId、routeId、status、latency、decision code，但不记录 Token、密钥或明文敏感 Body。
+3. Actuator 使用独立管理端口，只暴露经过授权的必要端点。
+4. readiness 能反映配置、Redis、服务发现等关键依赖的可用状态；liveness 不依赖外部服务。
+
+## 3. Functional Requirements
+
+### Routing and configuration
+
+- **FR-001** 网关必须支持显式路由、路径改写、服务发现和 Spring Cloud LoadBalancer。
+- **FR-002** 默认服务发现实现为 Nacos，必须提供本地静态 URI 的开发/灾备模式。
+- **FR-003** 路由和策略必须以版本化 `RoutePolicyBundle` 发布并进行 schema、引用完整性和安全语义校验。
+- **FR-004** 配置刷新必须原子切换，并保存 last-known-good 快照和校验失败信息。
+- **FR-005** 路由必须支持 `/damai/{service}/**`、`StripPrefix=2` 等旧路径兼容配置，但不得把所有注册中心服务自动暴露到公网。
+
+### Request trust boundary
+
+- **FR-006** 网关必须在所有认证逻辑之前删除外部可伪造的内部 Header。
+- **FR-007** 网关必须生成/透传 W3C `traceparent`，并生成独立 `requestId`。
+- **FR-008** 网关必须只信任来自配置的可信代理地址，并按可信代理链解析客户端 IP。
+- **FR-009** 网关必须支持全局和路由级 CORS 白名单、Header/URI/Body 大小限制和 Content-Type 约束。
+- **FR-010** 网关必须配置安全响应头，并允许路由级覆盖。
+
+### Authentication and authorization
+
+- **FR-011** 默认认证模式必须是 Spring Security Reactive OAuth 2.0 Resource Server JWT。
+- **FR-012** JWT 必须验证 issuer、audience、签名、exp 和 nbf，并支持 JWK 自动轮换与短时缓存。
+- **FR-013** 必须提供路由级旧 Token + Redis Session 兼容适配器，且默认关闭。
+- **FR-014** 必须支持 PUBLIC、JWT、LEGACY_SESSION、JWT_OR_LEGACY 四种显式认证模式。
+- **FR-015** 必须支持 route 级 scopes、roles 和可插拔授权策略。
+- **FR-016** 必须向下游传播受信任身份；旧 `userId/channelCode` Header 可兼容输出，但必须由网关覆盖并附带内部完整性保护。
+
+### Channel security and cryptography
+
+- **FR-017** 必须按 channelId 获取版本化凭证，使用本地 Caffeine、Redis 和远程凭证服务三级缓存，全部采用非阻塞调用。
+- **FR-018** 必须支持渠道请求签名、规范化串、内容摘要、时间戳和 nonce 防重放。
+- **FR-019** 必须支持旧加密协议兼容模式，且只在指定路由/渠道启用。
+- **FR-020** 新协议必须采用对称认证加密（AES-GCM）加密 Body，并使用 RSA-OAEP 或等效密钥封装，不得直接使用 RSA 加密大 Body。
+- **FR-021** 响应加密只能对显式启用、非流式、允许 Content-Type 且小于阈值的响应执行。
+- **FR-022** 密钥和凭证不得硬编码或写入日志，必须支持版本、轮换和吊销。
+
+### Traffic governance
+
+- **FR-023** 必须实现 route/channel/principal/IP/device 等维度的可组合分布式限流。
+- **FR-024** 限流 Redis 操作必须通过 Reactive Redis + Lua 原子执行。
+- **FR-025** 每条限流策略必须指定 Redis 异常时的失败模式。
+- **FR-026** 必须实现非阻塞本地并发隔离，并为排队/拒绝设置上限。
+- **FR-027** 必须支持黑白名单、临时封禁和风险事件发布，但不在请求线程同步写数据库。
+
+### Resilience and protocol handling
+
+- **FR-028** 必须支持全局默认和 route 级连接超时、响应超时。
+- **FR-029** 必须使用 Spring Cloud CircuitBreaker + Resilience4j 实现熔断和 fallback。
+- **FR-030** 必须实现仅限安全方法的重试策略，并限制次数、总时长、退避和抖动。
+- **FR-031** 必须支持 WebSocket、SSE、文件上传下载和流式响应透传，相关路由不得聚合完整 Body。
+- **FR-032** 必须为可缓存的匿名 GET 路由提供显式 opt-in 的本地响应缓存；认证/私有响应默认禁止缓存。
+
+### Gray release and response model
+
+- **FR-033** 必须支持按白名单、channel、principal/device 稳定哈希和百分比进行灰度路由。
+- **FR-034** 灰度上下文必须使用 exchange attributes/Reactor Context，不得使用普通 ThreadLocal。
+- **FR-035** 默认错误响应必须采用正确 HTTP 状态和 Problem Details 扩展字段。
+- **FR-036** 必须为旧客户端提供按路由启用的 Legacy Error Envelope 兼容模式。
+
+### Audit, observability, management
+
+- **FR-037** 必须发布认证失败、验签失败、重放、限流、熔断、配置变更等审计事件到 Kafka；发送失败不得无限阻塞请求。
+- **FR-038** 必须提供 Micrometer 指标、Prometheus、Micrometer Tracing/OpenTelemetry 和结构化访问日志。
+- **FR-039** 必须提供 liveness、readiness、startup 与受保护的管理端点。
+- **FR-040** 必须提供内部路由/策略查看、校验、刷新和状态 API，不直接在网关中实现多人审批 UI。
+- **FR-041** 必须提供受保护的 OpenAPI 文档聚合能力，并允许完全关闭。
+
+### Engineering and deployment
+
+- **FR-042** 领域层不得依赖 `ServerWebExchange`、Redis、Kafka、WebClient、Nacos 或 Spring Cloud Gateway 类型。
+- **FR-043** 请求主链不得包含 `Future.get()`、`Thread.sleep()`、阻塞 Feign、RestTemplate、同步 Redis 或阻塞式 Semaphore 获取。
+- **FR-044** 必须提供单元、架构、契约、集成、故障和性能测试。
+- **FR-045** 必须提供非 root 容器、Kubernetes/Helm、资源限制、HPA、PDB、NetworkPolicy、优雅停机和滚动发布配置。
+- **FR-046** CI 必须执行 Maven Verify、依赖漏洞扫描、SBOM、镜像扫描和关键性能回归。
+
+## 4. Non-Functional Requirements
+
+- **NFR-001 Availability**: 生产部署目标不低于 99.95%，单实例失败不应造成整体不可用。
+- **NFR-002 Added latency**: 在约定基准环境中，普通代理 + JWT cache hit 场景网关新增延迟 p95 ≤ 10 ms、p99 ≤ 25 ms；签名/解密场景 p99 ≤ 60 ms。
+- **NFR-003 Throughput**: 4 vCPU/4–8 GiB 单实例基准场景至少 5,000 RPS，30 分钟测试错误率 < 0.1%，CPU 持续 < 75%，无持续堆增长；最终生产容量必须以实际硬件复测。
+- **NFR-004 Reactive safety**: 关键测试必须证明 Netty Event Loop 上不存在已知阻塞 I/O；线程池、队列、缓存均有上限。
+- **NFR-005 Security**: 默认拒绝、最小权限、密钥轮换、日志脱敏、供应链扫描和内部管理面隔离。
+- **NFR-006 Maintainability**: 单一职责 Filter；DDD-lite 边界；核心领域/应用代码行覆盖率 ≥ 85%，安全关键策略分支覆盖率 ≥ 95%。
+- **NFR-007 Observability**: 指标默认低基数；任何拒绝决定都具有稳定 decisionCode 和 traceId。
+- **NFR-008 Recovery**: 配置失败时 1 秒内保持旧版本继续服务；优雅停机在 30 秒窗口内停止接收新请求并完成在途请求。
+
+## 5. Key Entities
+
+详见 `data-model.md`。核心对象包括：
+
+- `RoutePolicyBundle`
+- `GatewayRoutePolicy`
+- `ChannelCredentialSet`
+- `AccessRequest` / `AccessDecision`
+- `AuthenticatedPrincipal`
+- `TrafficIdentity` / `TrafficPolicy` / `TrafficDecision`
+- `ResiliencePolicy`
+- `CanaryPolicy` / `ReleaseTarget`
+- `GatewayAuditEvent`
+- `GatewayProblemDetail`
+
+## 6. Success Criteria
+
+- **SC-001** `tasks.md` 中所有任务完成，`$speckit-converge` 无新增缺口。
+- **SC-002** 所有 FR/NFR 均有自动测试、配置验证或人工演练证据。
+- **SC-003** 安全测试证明 `no_verify`、伪造 userId、伪造 Forwarded Header 等路径无法绕过控制。
+- **SC-004** 阻塞检测与负载测试未发现 Event Loop 阻塞和无界资源增长。
+- **SC-005** 路由无效更新、Redis/Kafka/Nacos/下游故障均按文档化失败策略运行。
+- **SC-006** 性能基线满足 NFR-002/NFR-003，或在 `analyze.md`/Converge 输出中记录经负责人批准的调整。
+- **SC-007** Docker/Kubernetes 部署通过滚动升级、实例终止、配置回滚和依赖故障演练。
+
+## 7. Assumptions
+
+- 目标项目为 Maven 项目，可由 Codex调整为标准单应用结构。
+- 默认包名使用 `com.damai.gateway`；若现有项目 groupId 不同，Codex应在首个任务中统一替换。
+- 生产默认运行在 Linux 容器/Kubernetes；本地开发支持 Windows。
+- Nacos、Redis、Kafka、OAuth issuer、凭证服务和密钥管理系统由外部提供。
+- 完整 WAF、L3/L4 DDoS 和 TLS 边缘卸载由基础设施层负责；网关仍支持直接 TLS 与内部 mTLS 配置。

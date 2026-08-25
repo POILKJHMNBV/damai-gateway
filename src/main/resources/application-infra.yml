@@ -1,0 +1,48 @@
+dubbo:
+  application:
+    name: damai-gateway
+    qos-enable: true
+    qos-port: 22224
+  protocol:
+    name: tri
+    port: 20881
+  registry:
+    address: nacos://192.168.161.128:8848?username=nacos&password=nacos
+
+damai:
+  api:
+    # 校验token的路径
+    check-token-paths:
+      - /**/program/order/create/v1
+      - /**/program/order/create/v2
+      - /**/program/order/create/v3
+      - /**/program/order/create/v4
+      - /**/ticket/user/add
+      - /**/ticket/user/delete
+      - /**/ticket/user/list
+      - /**/user/authentication
+      - /**/user/update
+      - /**/user/update/email
+      - /**/user/update/mobile
+      - /**/user/update/password
+      - /**/order/cancel
+      - /**/order/create
+      - /**/order/pay
+      - /**/order/select/list
+      - /**/order/get
+      - /**/order/cancel
+      - /**/healthy
+
+
+    # 跳过参数校验的路径
+    check-skip-parameter-paths:
+      - /**/alipay/notify
+
+    # 是否允许普通用户访问
+    allow-normal-access: true
+
+    # 需要获取用户id的路径
+    user-id-paths:
+      - /**/program/detail
+      - /**/program/detail/v1
+      - /**/program/detail/v2

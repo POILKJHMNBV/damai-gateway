@@ -1,0 +1,110 @@
+# Clarification Record: Production-Grade Gateway
+
+**Date**: 2026-08-25  
+**Status**: Resolved with implementation defaults  
+**Rule**: 下列决定已转写到 `spec.md`、`plan.md` 和 `tasks.md`。除“环境值”外，不存在阻塞 Implement 的 `NEEDS CLARIFICATION`。
+
+## 1. Product and scope decisions
+
+| ID | Question | Resolved decision | Rationale |
+|---|---|---|---|
+| CL-001 | 是重构旧代码还是重写？ | 在新项目从零实现；只保留外部能力与必要兼容协议。 | 避免把旧阻塞、ThreadLocal 和巨型 Filter 结构带入新系统。 |
+| CL-002 | 是否实现授权服务器？ | 否。网关只作为 OAuth 2.0 Resource Server。 | 身份签发与边缘代理职责分离。 |
+| CL-003 | 是否实现完整 WAF/Bot/DDoS？ | 否。网关实现请求边界、限额、黑白名单和基础风控；完整 WAF/DDoS 放在 CDN/Ingress。 | Java 应用网关不适合承担网络层清洗。 |
+| CL-004 | 是否需要图形化管理后台？ | 不需要；提供内部只读/校验/刷新 API 和版本化配置契约。 | 首版控制范围，保留与未来控制面集成的接口。 |
+| CL-005 | DDD 做到什么程度？ | DDD-lite：安全、流量、发布、审计建模；HTTP/Redis/Kafka/Nacos 留在适配器。 | 避免过度领域化网关技术细节。 |
+
+## 2. Runtime and stack decisions
+
+| ID | Question | Resolved decision | Rationale |
+|---|---|---|---|
+| CL-006 | WebFlux 还是 MVC？ | Spring Cloud Gateway Server WebFlux。 | 高并发代理、流式协议和响应式生态。 |
+| CL-007 | Java 版本？ | Java 21 LTS。 | 成熟、长期支持、生态兼容性好。 |
+| CL-008 | Spring 版本如何选择？ | T001 先选择“最新互相兼容的 GA BOM 组合”；不得凭猜测混用 Boot/Cloud/Alibaba。 | 当前 Spring Boot 4.1 与 Spring Cloud Alibaba GA 兼容存在时间差。 |
+| CL-009 | 构建工具？ | Maven Wrapper；禁止依赖开发机全局 Maven 版本。 | 可重复构建。 |
+| CL-010 | 服务发现？ | Nacos 为默认适配器；本地静态 URI 为开发/灾备模式。 | 保留旧系统能力并支持无 Nacos 测试。 |
+
+## 3. Routing and configuration decisions
+
+| ID | Question | Resolved decision | Rationale |
+|---|---|---|---|
+| CL-011 | 是否开启 Discovery Locator 自动暴露全部服务？ | 否。只允许显式路由或经过白名单表达式的服务。 | 防止内部服务意外公网暴露。 |
+| CL-012 | 动态配置来源？ | Nacos Config 为主；classpath/bootstrap 最小配置；本地 last-known-good 快照。 | 动态发布与故障恢复兼顾。 |
+| CL-013 | 如何防止半配置生效？ | `RoutePolicyBundle` 完整校验后用不可变快照原子替换。 | 请求只看到完整版本。 |
+| CL-014 | 旧路由如何兼容？ | 通过配置保留 `/damai/{service}/**` 和 StripPrefix 语义，不把兼容逻辑硬编码到业务类。 | 兼容且可逐步下线。 |
+
+## 4. Authentication and trust decisions
+
+| ID | Question | Resolved decision | Rationale |
+|---|---|---|---|
+| CL-015 | 主认证方式？ | OAuth 2.0 JWT，使用 issuer/JWK。 | 标准化、支持轮换和 Scope。 |
+| CL-016 | 是否保留旧 Token + Redis 登录态？ | 保留为路由级可选适配器，默认关闭。 | 兼容旧客户端但不污染默认路径。 |
+| CL-017 | 是否允许 Header 免鉴权？ | 绝不允许。公共/内部路由由受版本控制的路由策略决定。 | 消除 `no_verify` 绕过。 |
+| CL-018 | 下游如何信任 userId/channel？ | 网关删除外部同名 Header，重新生成可信 Header；使用网络隔离和内部签名/Token Relay。 | 防止绕过网关伪造身份。 |
+| CL-019 | 如何解析客户端 IP？ | 只信任配置的代理链；直接客户端提供的 Forwarded Header 不可信。 | 防止 IP 限流绕过。 |
+
+## 5. Signature, replay, encryption decisions
+
+| ID | Question | Resolved decision | Rationale |
+|---|---|---|---|
+| CL-020 | 旧 RSA 协议是否保留？ | 作为 `LEGACY_V1` 路由/渠道模式保留并设弃用指标。 | 满足兼容目标。 |
+| CL-021 | 新协议是什么？ | AES-GCM 加密 Body + RSA-OAEP/等效方式封装临时密钥；签名使用现代 SHA-256 方案。 | 避免直接 RSA 加密大 Body。 |
+| CL-022 | 如何防重放？ | timestamp + nonce + 内容摘要；Redis `SET NX EX`/Lua 原子占用。 | 可验证且分布式一致。 |
+| CL-023 | 是否对所有请求/响应聚合 Body？ | 否。只有显式路由、允许 Content-Type 且低于阈值时转换。流式协议永不聚合。 | 保护内存和协议正确性。 |
+| CL-024 | 凭证如何轮换？ | 每个渠道有 active/previous 版本和生效窗口；缓存 key 包含版本。 | 无停机轮换。 |
+
+## 6. Traffic and resilience decisions
+
+| ID | Question | Resolved decision | Rationale |
+|---|---|---|---|
+| CL-025 | 限流算法？ | Redis Lua 原子令牌桶/配额组合；支持多维 key。 | 支持突发和周期配额。 |
+| CL-026 | Redis 故障时怎么办？ | 每条策略明确 FAIL_OPEN、FAIL_CLOSED、LOCAL_FALLBACK；抢票/登录/支付默认 CLOSED 或 LOCAL_FALLBACK。 | 不把故障行为藏在 catch 中。 |
+| CL-027 | 本地并发限制如何实现？ | Reactor 兼容 Bulkhead，不阻塞 Event Loop，终止时释放。 | 修复旧 Semaphore 生命周期错误。 |
+| CL-028 | 是否重试 POST？ | 默认不重试；只有显式允许且带 Idempotency-Key 时才可重试。 | 防止重复业务操作。 |
+| CL-029 | Sentinel 还是 Resilience4j？ | 使用 Spring Cloud CircuitBreaker + Resilience4j；不同时维护 Sentinel。 | 减少重复治理栈。 |
+| CL-030 | 限流/熔断错误状态？ | 429/503/504 等标准状态，并包含 Problem Details。 | 符合 HTTP、监控和客户端语义。 |
+
+## 7. Gray release and protocol decisions
+
+| ID | Question | Resolved decision | Rationale |
+|---|---|---|---|
+| CL-031 | 灰度分桶依据？ | userId/deviceId/channel/IP 中按策略优先级选择稳定 key；Murmur/xxHash 等稳定哈希。 | 同一用户稳定命中。 |
+| CL-032 | 灰度上下文存哪里？ | `ServerWebExchange` attributes 和 Reactor Context。 | 不使用 ThreadLocal。 |
+| CL-033 | WebSocket/SSE/下载如何处理？ | 明确标记 streaming；绕过 Body 解密/响应加密/缓存，只做可安全执行的认证与限流。 | 保持流协议。 |
+| CL-034 | 响应缓存默认是否开启？ | 关闭；仅匿名 GET、明确 Cache-Control 和路由 opt-in。 | 防止泄漏私有响应。 |
+
+## 8. Observability and operations decisions
+
+| ID | Question | Resolved decision | Rationale |
+|---|---|---|---|
+| CL-035 | Trace 标准？ | W3C Trace Context + Micrometer Tracing/OTLP。 | 标准跨系统追踪。 |
+| CL-036 | 日志是否记录 Body？ | 默认不记录；仅记录摘要、大小和 decisionCode，敏感 Header 强制脱敏。 | 降低泄漏风险。 |
+| CL-037 | 审计如何落地？ | Kafka 异步发布，有界缓冲与失败指标；不得等待无限回调。 | 请求路径解耦。 |
+| CL-038 | Actuator 如何开放？ | 独立管理端口，默认只开放 health/prometheus/info，管理网络+认证。 | 减少攻击面。 |
+| CL-039 | 文档聚合是否公网开放？ | 否，仅内部启用；生产可关闭。 | 避免暴露 API 面。 |
+
+## 9. Quality and deployment decisions
+
+| ID | Question | Resolved decision | Rationale |
+|---|---|---|---|
+| CL-040 | 测试策略？ | 单元 + ArchUnit + WebTestClient + Testcontainers + 故障测试 + k6/Gatling。 | 覆盖逻辑、边界和运行特性。 |
+| CL-041 | 阻塞检测？ | 首选 BlockHound（若与选定 Reactor 兼容）；否则使用 JFR/线程断言和静态禁止列表。 | 不把工具兼容性变成阻塞项。 |
+| CL-042 | 部署目标？ | OCI 非 root 容器 + Kubernetes/Helm。 | 生产可运维。 |
+| CL-043 | 是否需要数据库？ | 首版不需要。Redis 保存短期状态，Nacos 保存配置，Kafka 保存审计流。 | 网关无业务持久化。 |
+| CL-044 | 性能目标如何定义？ | 使用 spec 中给出的统一基准环境和两类场景；上线前必须按真实硬件复测。 | 目标可自动验证且不冒充真实容量。 |
+
+## 10. Environment values to supply later (non-blocking)
+
+以下值不得硬编码；实现时使用配置占位符和示例值：
+
+- OAuth issuer URI、audience、JWKS 缓存策略。
+- Nacos server、namespace、group、认证信息。
+- Redis 集群地址和 TLS。
+- Kafka bootstrap servers、审计 topic、Schema Registry（若使用）。
+- Channel credential service URL。
+- Vault/KMS/Kubernetes Secret 选择。
+- 可信代理 CIDR/正则、CORS 域名白名单。
+- 管理端口、管理网段和管理客户端凭证。
+- 生产 SLO 告警阈值与压测机器规格。
+
+这些值只影响部署，不改变领域与应用设计，因此不阻塞 `$speckit-implement`。
