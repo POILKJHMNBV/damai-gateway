@@ -18,12 +18,12 @@
 
 ## Phase 2 — Domain, application ports and architecture enforcement
 
-- [ ] T011 [P] 创建 `domain/routing` 中 `RoutePolicyBundle`、`GatewayRoutePolicy`、`ProtocolPolicy`、`LegacyCompatibility` 不可变模型。
-- [ ] T012 [P] 创建 `domain/access` 中 `AuthenticationMode`、`SecurityPolicy`、`AccessRequest`、`AuthenticatedPrincipal`、`AccessDecision`。
-- [ ] T013 [P] 创建 `domain/access` 中 `ChannelCredentialSet`、credential version/status/value objects，不在 `toString` 暴露秘密。
-- [ ] T014 [P] 创建 `domain/traffic` 中 `TrafficIdentity`、`TrafficPolicy`、`TrafficDecision`、`BackendFailureMode`。
-- [ ] T015 [P] 创建 `domain/routing`/`release` 中 `ResiliencePolicy`、`CanaryPolicy`、`ReleaseTarget`。
-- [ ] T016 [P] 创建 `domain/audit/GatewayAuditEvent` 和事件类型/decision code 枚举。
+- [x] T011 [P] 创建 `domain/routing` 中 `RoutePolicyBundle`、`GatewayRoutePolicy`、`ProtocolPolicy`、`LegacyCompatibility` 不可变模型。
+- [x] T012 [P] 创建 `domain/access` 中 `AuthenticationMode`、`SecurityPolicy`、`AccessRequest`、`AuthenticatedPrincipal`、`AccessDecision`。
+- [x] T013 [P] 创建 `domain/access` 中 `ChannelCredentialSet`、credential version/status/value objects，不在 `toString` 暴露秘密。
+- [x] T014 [P] 创建 `domain/traffic` 中 `TrafficIdentity`、`TrafficPolicy`、`TrafficDecision`、`BackendFailureMode`。
+- [x] T015 [P] 创建 `domain/routing`/`release` 中 `ResiliencePolicy`、`CanaryPolicy`、`ReleaseTarget`。
+- [x] T016 [P] 创建 `domain/audit/GatewayAuditEvent` 和事件类型/decision code 枚举。
 - [ ] T017 创建 application ports：`RoutePolicySource`, `RuntimeSnapshotStore`, `ChannelCredentialProvider`, `LegacySessionRepository`, `ReplayNonceStore`, `RateLimitEngine`, `AuditEventPublisher`, `SecretProvider`。
 - [ ] T018 在 `src/main/java/com/damai/gateway/application/service/` 定义 route validation/activation、access、traffic、canary、audit 的输入输出契约和组合边界；禁止创建返回固定值的空实现，实际实现随首次使用它的用户场景任务落地。
 - [ ] T019 [P] 创建 ArchUnit 测试，禁止 domain/application 依赖 WebFlux、Gateway、Redis、Kafka、Nacos、WebClient 和 infrastructure。

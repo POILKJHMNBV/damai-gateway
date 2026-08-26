@@ -37,6 +37,15 @@ Run `clean verify` after every coherent task slice. Never report completion when
 - Do not commit, push, rewrite Git history or change remote configuration unless explicitly asked.
 - Preserve existing specs and update task evidence when behavior changes.
 
+## Chinese comment requirements
+
+- 新增或修改生产代码时，必须补充与代码复杂度匹配的中文注释；提交验证前由 Codex 自查注释是否仍与实现一致。
+- 类、接口、枚举、record 等领域/应用类型必须有中文类注释，说明职责、边界以及重要的不变量或安全含义。
+- 字段、record 组件、枚举常量必须用中文说明业务语义；涉及时间、容量、比例、状态码等值时，同时说明单位、范围或默认值。record 组件可统一使用类型 Javadoc 的 `@param` 说明。
+- public/protected 方法以及承担业务规则的 package-private/private 方法必须有中文方法注释，按需说明入参、返回值、异常和副作用；纯委托、显而易见的访问器或 Java 重写样板无需重复解释。
+- 方法中的鉴权、验签、脱敏、重试、流式处理、资源释放、失败模式和边界校验等关键业务分支，必须添加中文逻辑注释，重点解释约束原因和失败后果，不逐行翻译代码。
+- 注释不得包含 Token、Cookie、nonce、密钥、明文请求体、生产地址或个人数据；不得用注释掩盖不清晰实现，也不得保留与代码不一致的说明。
+
 ## Architecture
 
 Dependency direction:
