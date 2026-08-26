@@ -17,6 +17,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @ActiveProfiles("real-infra")
 @SpringBootTest(
         classes = GatewayApplication.class,
+        properties = "spring.cloud.nacos.discovery.register-enabled=false",
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class RealInfrastructureContextIT {
 

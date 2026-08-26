@@ -2,7 +2,7 @@
 
 **Feature Branch**: `001-production-grade-gateway`  
 **Created**: 2026-08-25  
-**Status**: Ready for implementation  
+**Status**: Implementation in progress — Phase 1 complete
 **Input**: 从零实现一个生产级 API Gateway，保留原网关的路由、服务发现、渠道验签、报文加解密、登录校验、接口限流、灰度路由、审计、文档聚合等能力；补齐现代网关常用能力；消除旧实现中的安全绕过、阻塞调用、ThreadLocal、错误限流、过度聚合响应体、错误 HTTP 语义等问题。
 
 ## 1. Scope
@@ -233,4 +233,5 @@
 - 默认包名使用 `com.damai.gateway`；若现有项目 groupId 不同，Codex应在首个任务中统一替换。
 - 生产默认运行在 Linux 容器/Kubernetes；本地开发支持 Windows。
 - Nacos、Redis、Kafka、OAuth issuer、凭证服务和密钥管理系统由外部提供。
+- 仓库所有者授权 `application-real-infra.yml` 保存本地虚拟机的 Nacos、Redis、Kafka 地址和开发凭据，供 Codex 直接验证；这些值不是生产配置，不得复制到 `application-prod.yml`、镜像或部署清单。FR-022 的硬编码禁令继续适用于渠道密钥、身份密钥和全部生产凭据。
 - 完整 WAF、L3/L4 DDoS 和 TLS 边缘卸载由基础设施层负责；网关仍支持直接 TLS 与内部 mTLS 配置。

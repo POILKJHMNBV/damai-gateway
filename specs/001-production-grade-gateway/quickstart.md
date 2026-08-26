@@ -20,7 +20,7 @@ AGENTS.md
 
 ```powershell
 git status
-git switch -c feature/001-production-grade-gateway
+git switch -c codex/001-production-grade-gateway
 ```
 
 ## 3. First Codex message
@@ -39,7 +39,7 @@ $speckit-implement
 
 - 按 `tasks.md` phase 和 task ID 顺序。
 - 完成任务后在 `tasks.md` 勾选。
-- 每个 phase 运行 `./mvnw verify`。
+- 每个 coherent task slice 运行 `mvn -B -ntp clean verify`。
 - 不得跳过 T001/T002 版本兼容验证。
 - 不得使用 SNAPSHOT 或关闭兼容检查绕过启动错误。
 - 遇到项目现有 groupId/package 与 `com.damai.gateway` 不同，先统一更新文档中的路径映射，不改变领域边界。
@@ -47,9 +47,9 @@ $speckit-implement
 ## 5. Required local commands
 
 ```powershell
-./mvnw -version
-./mvnw verify
-./mvnw dependency:tree
+mvn -version
+mvn -B -ntp clean verify
+mvn -B -ntp dependency:tree
 ```
 
 容器/集成测试按项目生成的 Compose/Testcontainers 说明执行。
@@ -84,11 +84,13 @@ $speckit-converge
 - trusted proxies and CORS origins
 - management network and credentials
 
-严禁把真实值提交到 Git。
+生产值严禁提交到 Git。仓库所有者明确允许
+`src/main/resources/application-real-infra.yml` 保存本地虚拟机地址和开发凭据，
+它们仅用于当前开发网络，不得复制到生产 profile、镜像或部署清单。
 
 ## 8. Final evidence expected
 
-- `./mvnw verify` 通过。
+- `mvn -B -ntp clean verify` 通过。
 - ArchUnit 和阻塞检查通过。
 - Testcontainers 集成测试通过。
 - 安全绕过回归测试通过。

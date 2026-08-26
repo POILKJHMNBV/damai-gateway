@@ -1,24 +1,3 @@
 {
-  "properties": [
-    {
-      "name": "damai.api.check-token-paths",
-      "type": "java.lang.String[]",
-      "description": "校验token的路径"
-    },
-    {
-      "name": "damai.api.check-skip-parameter-paths",
-      "type": "java.lang.String[]",
-      "description": "跳过参数校验的路径"
-    },
-    {
-      "name": "damai.api.allow-normal-access",
-      "type": "java.lang.Boolean",
-      "description": "是否允许普通用户访问"
-    },
-    {
-      "name": "damai.api.user-id-paths",
-      "type": "java.lang.String[]",
-      "description": "需要获取用户id的路径"
-    }
-  ]
+  "properties": []
 }

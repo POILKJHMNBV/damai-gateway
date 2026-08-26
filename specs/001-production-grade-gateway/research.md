@@ -20,20 +20,19 @@
 
 ## R-002 Version compatibility
 
-**Decision**: T001 读取当日官方兼容矩阵，选择最新互相兼容的 GA 版本并锁定 BOM；默认候选为 Java 21 + Spring Boot 4.0.x/4.1.x + Spring Cloud 2025.1.x。若必须使用 Spring Cloud Alibaba/Nacos，必须选择其已发布 GA BOM 支持的组合，不得使用 SNAPSHOT 进入生产。
+**Decision**: 使用已验收并锁定的 Java 17 + Spring Boot 3.3.0 + Spring Cloud 2023.0.2 + Spring Cloud Alibaba 2023.0.1.0；Maven 使用主机 3.8.4 或更新的 3.x 版本。后续任务不得重新选择“最新 GA”组合。
 
 **Important current constraint**
 
-- Spring Cloud 2025.1.2 支持 Spring Boot 4.0/4.1。
-- Spring Cloud Alibaba 2025.1.0.0 已发布并支持 Boot 4 / Cloud 2025.1，但其 GA BOM 与最新 Boot 4.1 patch 可能存在发布时间差。
-- 因此先做依赖矩阵验证和最小启动测试，再确定最终版本。
+- T001/T002 已验证固定 BOM、Gateway、Nacos Discovery/Config、Reactive Redis 与 Actuator 可共同启动。
+- 当前有效依赖证据记录在 `docs/adr/ADR-001-version-baseline.md`，实际解析的 Nacos Client 为 2.3.2。
+- 只有用户明确改变基线时才重新评估版本；不得使用 SNAPSHOT 或关闭兼容校验。
 
 **Official references**
 
-- https://spring.io/projects/spring-boot
-- https://spring.io/projects/spring-cloud
-- https://github.com/alibaba/spring-cloud-alibaba
-- https://sca.aliyun.com/en/docs/2025.x/user-guide/nacos/advanced-guide/
+- https://docs.spring.io/spring-boot/docs/3.3.0/reference/html/
+- https://docs.spring.io/spring-cloud/docs/2023.0.2/reference/html/
+- https://github.com/alibaba/spring-cloud-alibaba/tree/2023.0.1.0
 
 ## R-003 Authentication
 

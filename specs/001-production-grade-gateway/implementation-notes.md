@@ -46,7 +46,7 @@ This section supersedes the earlier incomplete audit for the current working tre
 | T004 | Complete | Surefire 3.2.5, Failsafe 3.2.5, JaCoCo 0.8.12, ArchUnit 1.3.0 and CycloneDX 2.8.0 remain configured. CycloneDX runs only in the independent `sbom` profile; no OWASP Dependency-Check, Snyk, Trivy or other dependency-vulnerability scanner is configured in this phase. |
 | T005 | Complete | Spotless 2.43.0 and SpotBugs 4.8.6.6 run in `verify`. Spotless checks existing LF files without rewriting them; SpotBugs reported zero bugs/errors. Error Prone and NullAway were not introduced. |
 | T006 | Complete (unchanged) | Existing `GatewayApplication` and minimal `application.yml`; not refactored in this slice. |
-| T007 | Complete | Added minimal `application-test.yml` with external Nacos disabled and `application-prod.yml` with Discovery Locator disabled and no routes/endpoints/credentials. `application-real-infra.yml` now uses environment injection with safe localhost defaults and no credential defaults. |
+| T007 | Complete | Added minimal `application-test.yml` with external Nacos disabled and `application-prod.yml` with Discovery Locator disabled and no routes/endpoints/credentials. `application-real-infra.yml` supports environment overrides and contains repository-owner-authorized local-VM development defaults. |
 | T008 | Complete | `docs/architecture/architecture.md` records package boundaries, dependency direction, control/data planes, trust boundaries, planned filter order, reactive constraints and deferred deployment scope. Planned behavior is explicitly distinguished from implemented behavior. |
 | T009 | Complete (unchanged) | Existing project `AGENTS.md`; not refactored in this slice. |
 | T010 | Complete | `.github/workflows/verify.yml` uses Java 17 and runs only `mvn -B -ntp clean verify`. It does not run real-infra, Docker, image or Kubernetes jobs. |
@@ -57,3 +57,11 @@ This section supersedes the earlier incomplete audit for the current working tre
 - `mvn -B -ntp verify -Preal-infra`: **NOT RUN** on the final configuration because `NACOS_SERVER_ADDR`, Redis and Kafka environment values were unset and default localhost TCP probes for 8848/6379/9092 were unavailable. The command remains the required follow-up when those real components are accessible; the test source is present and Failsafe is profile-scoped.
 - `mvn -B -ntp verify -Psbom`: **PASS** on 2026-08-26; CycloneDX created and validated a 175-component JSON BOM under `target/classes/META-INF/sbom/application.cdx.json`. This profile is independent of ordinary `clean verify`.
 - Dependency vulnerability scanning: **NOT EXECUTED** by decision. OWASP Dependency-Check, Snyk, Trivy and equivalent tools are deferred to the production admission phase and are not present in the current POM or GitHub Actions workflow.
+
+## 2026-08-26 — Workstation real-infrastructure configuration
+
+- The repository owner explicitly requires the local-VM Nacos, Redis and Kafka addresses and development credentials to remain in tracked `application-real-infra.yml`; the temporary external `config/application.yml` approach was removed.
+- The tracked `application.yml` defaults to `real-infra` for direct Codex startup. Unit/context tests retain explicit `local`/`test` profiles so ordinary verification stays independent of external components.
+- Both real-infrastructure test contexts disable Nacos service registration so verification does not publish a random-port gateway instance into the shared registry.
+- `mvn -B -ntp clean verify`: **PASS** after the final edits on 2026-08-26; 7 tests passed, and the ordinary context test explicitly used `local` despite the application default being `real-infra`.
+- `mvn -B -ntp verify -Preal-infra`: **PASS** after the final edits on 2026-08-26; 4 integration tests passed. Nacos reachability/config listening, Redis temporary-key lifecycle and Kafka cluster metadata succeeded, and neither Spring test context registered a random-port gateway instance. Nacos `damai-gateway.yaml` remains empty, so connectivity is not evidence for policy loading or `lb://` forwarding.

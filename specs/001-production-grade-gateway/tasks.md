@@ -1,7 +1,7 @@
 # Tasks: Production-Grade Damai API Gateway
 
 **Input**: `spec.md`, `clarify.md`, `plan.md`, `research.md`, `data-model.md`, `contracts/*`  
-**Rule**: `[P]` 可与同阶段其他 `[P]` 任务并行；`[USx]` 映射到 spec 用户场景。除明确说明外，路径相对于仓库根目录。
+**Rule**: `[P]` 可与同阶段其他 `[P]` 任务并行；`[USx]` 映射到 spec 用户场景；`[DEV-GATE]` 是对应功能完成后必须执行的开发门禁；`[RELEASE]` 仅在用户明确要求发布准入时执行，不阻塞常规编码进度。除明确说明外，路径相对于仓库根目录。每个 coherent task slice 只运行一次 `mvn -B -ntp clean verify`；真实组件测试只在基础设施相关 slice 或 phase 收口时运行。
 
 ## Phase 1 — Baseline, versions, build and governance
 
@@ -9,9 +9,9 @@
 - [x] T002 使用选定 BOM 创建最小启动测试，证明 Gateway、Nacos Discovery/Config、Reactive Redis 和 Actuator 可共同启动；不得使用 SNAPSHOT 或关闭 compatibility verifier。
 - [x] T003 校正父 POM、Java 17 compiler release、UTF-8、reproducible build 和 Maven Enforcer 规则；使用本机 `mvn`，不要求 Maven Wrapper。
 - [x] T004 [P] 配置并验证 Surefire/Failsafe、JaCoCo、ArchUnit 与 Spotless/SpotBugs 所需的构建质量层；CycloneDX 仅在独立 `sbom` Profile 中运行。依赖漏洞扫描不纳入本阶段，记录为生产准入阶段暂缓事项，不配置 OWASP、Snyk、Trivy 或其他扫描插件。
-- [x] T005 [P] 配置 Spotless/Checkstyle、SpotBugs 或 Error Prone/NullAway（按 Boot 4 兼容性选择），禁止一次性格式化无关文件。
+- [x] T005 [P] 配置并验证与固定 Boot 3.3.0/Java 17 基线兼容的 Spotless 和 SpotBugs，禁止一次性格式化无关文件。
 - [x] T006 创建 `src/main/java/com/damai/gateway/bootstrap/GatewayApplication.java` 和最小 `application.yml`。
-- [x] T007 创建 `application-local.yml`、`application-test.yml`、`application-prod.yml`，真实秘密只允许环境/secret reference。
+- [x] T007 创建 `application-local.yml`、`application-test.yml`、`application-prod.yml`；生产秘密只允许环境/secret reference，仓库所有者授权 `application-real-infra.yml` 保存本地虚拟机地址和开发凭据。
 - [x] T008 创建 `docs/architecture/architecture.md`，同步 plan 中包边界、Filter 顺序和信任边界图。
 - [x] T009 创建项目级 `AGENTS.md` 或补充现有文件，写入非阻塞、安全、测试和变更边界规则。
 - [x] T010 建立最小 CI 基础流水线，仅运行 `mvn -B -ntp clean verify`；不运行 `real-infra`、SBOM、依赖漏洞扫描、Docker、镜像或 Kubernetes 工作流。
@@ -25,7 +25,7 @@
 - [ ] T015 [P] 创建 `domain/routing`/`release` 中 `ResiliencePolicy`、`CanaryPolicy`、`ReleaseTarget`。
 - [ ] T016 [P] 创建 `domain/audit/GatewayAuditEvent` 和事件类型/decision code 枚举。
 - [ ] T017 创建 application ports：`RoutePolicySource`, `RuntimeSnapshotStore`, `ChannelCredentialProvider`, `LegacySessionRepository`, `ReplayNonceStore`, `RateLimitEngine`, `AuditEventPublisher`, `SecretProvider`。
-- [ ] T018 创建 application services 的空实现骨架：route validation/activation、access orchestration、traffic decision、canary decision、audit orchestration。
+- [ ] T018 在 `src/main/java/com/damai/gateway/application/service/` 定义 route validation/activation、access、traffic、canary、audit 的输入输出契约和组合边界；禁止创建返回固定值的空实现，实际实现随首次使用它的用户场景任务落地。
 - [ ] T019 [P] 创建 ArchUnit 测试，禁止 domain/application 依赖 WebFlux、Gateway、Redis、Kafka、Nacos、WebClient 和 infrastructure。
 - [ ] T020 [P] 创建 ArchUnit/静态规则，禁止生产代码使用 `RestTemplate`、OpenFeign、`Future.get`、`Thread.sleep`、同步 RedisTemplate 和普通请求 ThreadLocal。
 - [ ] T021 为 T011–T018 的 value object、校验和 decision 编写单元测试。
@@ -126,9 +126,9 @@
 - [ ] T095 [US6] 灰度结果写 exchange attributes/Reactor Context，不使用 ThreadLocal。
 - [ ] T096 [US6] 实现灰度快速归零和配置刷新测试，验证同一 identity 稳定命中。
 - [ ] T097 实现 protocol routing：WebSocket、SSE、文件上传下载、streaming 标记和 Body filter bypass。
-- [ ] T098 实现匿名 GET route opt-in local response cache；认证/private/no-store 响应禁止缓存。
-- [ ] T099 实现 cache key 安全策略，禁止 Authorization/Cookie 泄漏和无界变体。
-- [ ] T100 实现受保护 OpenAPI 聚合/代理，服务白名单、timeout、缓存和生产关闭开关。
+- [ ] T098 [RELEASE] 实现匿名 GET route opt-in local response cache；认证/private/no-store 响应禁止缓存。
+- [ ] T099 [RELEASE] 实现 cache key 安全策略，禁止 Authorization/Cookie 泄漏和无界变体。
+- [ ] T100 [RELEASE] 实现受保护 OpenAPI 聚合/代理，服务白名单、timeout、缓存和生产关闭开关。
 - [ ] T101 编写 WebSocket/SSE/大文件流式测试，证明不聚合全量响应并保持 backpressure。
 
 ## Phase 10 — Management plane, health and configuration operations [US1][US7]
@@ -142,35 +142,37 @@
 - [ ] T108 [US7] 实现配置版本、last-known-good、最近刷新失败和依赖状态指标。
 - [ ] T109 编写管理认证、端口隔离、health 语义、非法 refresh 和审计测试。
 
-## Phase 11 — Supply chain, container and Kubernetes production assets
+## Phase 11 — Release admission A: supply chain, container and Kubernetes assets
 
-- [ ] T110 创建多阶段 `Dockerfile`，使用非 root 用户、最小 runtime、固定基础镜像 digest 策略。
-- [ ] T111 创建 `.dockerignore`，确保源码秘密、IDE 文件、测试数据和 Git 元数据不进入镜像。
-- [ ] T112 创建 Helm chart/Kubernetes manifests：Deployment、Service、ConfigMap、Secret refs。
-- [ ] T113 配置 requests/limits、HPA、PDB、anti-affinity/topology spread 和滚动策略。
-- [ ] T114 配置 readOnlyRootFilesystem、drop capabilities、seccomp、non-root、临时卷。
-- [ ] T115 配置 liveness/readiness/startup、preStop、graceful shutdown 和 termination grace period。
-- [ ] T116 创建 NetworkPolicy：Ingress→Gateway、Gateway→Nacos/Redis/Kafka/IdP/services/OTLP，管理端口仅监控网段。
-- [ ] T117 创建示例 Secret/Vault/KMS 接入文档，示例值全部为占位符。
-- [ ] T118 CI 生成 CycloneDX SBOM，执行依赖与容器扫描并设置严重级别门禁。
-- [ ] T119 CI 增加 secret scanning、许可证检查和构建产物 checksum/provenance。
-- [ ] T120 编写 Docker/Kubernetes smoke test、滚动升级、Pod kill 和配置回滚演练脚本。
+本 Phase 全部为 `[RELEASE]`，不属于常规功能开发默认范围。
 
-## Phase 12 — Performance, failure, security and final quality gates
+- [ ] T110 [RELEASE] 创建多阶段 `Dockerfile`，使用非 root 用户、最小 runtime、固定基础镜像 digest 策略。
+- [ ] T111 [RELEASE] 创建 `.dockerignore`，确保源码秘密、IDE 文件、测试数据和 Git 元数据不进入镜像。
+- [ ] T112 [RELEASE] 创建 Helm chart/Kubernetes manifests：Deployment、Service、ConfigMap、Secret refs。
+- [ ] T113 [RELEASE] 配置 requests/limits、HPA、PDB、anti-affinity/topology spread 和滚动策略。
+- [ ] T114 [RELEASE] 配置 readOnlyRootFilesystem、drop capabilities、seccomp、non-root、临时卷。
+- [ ] T115 [RELEASE] 配置 liveness/readiness/startup、preStop、graceful shutdown 和 termination grace period。
+- [ ] T116 [RELEASE] 创建 NetworkPolicy：Ingress→Gateway、Gateway→Nacos/Redis/Kafka/IdP/services/OTLP，管理端口仅监控网段。
+- [ ] T117 [RELEASE] 创建示例 Secret/Vault/KMS 接入文档，示例值全部为占位符。
+- [ ] T118 [RELEASE] CI 生成 CycloneDX SBOM，执行依赖与容器扫描并设置严重级别门禁。
+- [ ] T119 [RELEASE] CI 增加 secret scanning、许可证检查和构建产物 checksum/provenance。
+- [ ] T120 [RELEASE] 编写 Docker/Kubernetes smoke test、滚动升级、Pod kill 和配置回滚演练脚本。
 
-- [ ] T121 创建 k6/Gatling 场景：普通代理+JWT cache hit，输出 p50/p95/p99、RPS、错误、CPU、内存。
-- [ ] T122 创建签名+nonce+解密+分布式限流场景，验证 NFR-002 crypto 延迟。
-- [ ] T123 创建 burst、30 分钟 soak、连接中断和优雅停机场景。
-- [ ] T124 验证单实例 4 vCPU 基准达到 NFR-003；未达到时先 profile/JFR 优化，再记录经批准的目标调整。
-- [ ] T125 执行 Event Loop 阻塞检测；优先 BlockHound，若不兼容则使用 JFR/线程断言替代并记录 ADR。
-- [ ] T126 执行内存/Body 聚合测试，证明超大/streaming 请求不会造成无界内存增长。
-- [ ] T127 执行安全回归：no_verify、伪造身份头、伪造 Forwarded、replay、签名篡改、算法降级、CORS、Actuator 暴露。
-- [ ] T128 执行 Redis/Kafka/Nacos/credential service/IdP 故障演练，验证每条 failure policy。
-- [ ] T129 生成运维 Runbook：告警、路由回滚、credential rotation、Redis 故障、Kafka 积压、证书/JWK 问题。
-- [ ] T130 更新 README：本地启动、配置、开发、测试、部署和安全注意事项。
-- [ ] T131 运行 `mvn -B -ntp clean verify`、镜像扫描、集成测试、性能测试并将结果归档到 `build/reports` 或 CI artifacts。
-- [ ] T132 对照 FR-001..FR-046、NFR-001..NFR-008 更新 traceability evidence，确保无未实现需求。
-- [ ] T133 运行 `$speckit-converge`；若追加任务，继续 Implement/Converge，直至无缺口。
+## Phase 12 — Development safety gates and release admission B
+
+- [ ] T121 [RELEASE] 创建 k6/Gatling 场景：普通代理+JWT cache hit，输出 p50/p95/p99、RPS、错误、CPU、内存。
+- [ ] T122 [RELEASE] 创建签名+nonce+解密+分布式限流场景，验证 NFR-002 crypto 延迟。
+- [ ] T123 [RELEASE] 创建 burst、30 分钟 soak、连接中断和优雅停机场景。
+- [ ] T124 [RELEASE] 验证单实例 4 vCPU 基准达到 NFR-003；未达到时先 profile/JFR 优化，再记录经批准的目标调整。
+- [ ] T125 [DEV-GATE] 执行 Event Loop 阻塞检测；优先 BlockHound，若不兼容则使用 JFR/线程断言替代并记录 ADR。
+- [ ] T126 [DEV-GATE] 执行内存/Body 聚合测试，证明超大/streaming 请求不会造成无界内存增长。
+- [ ] T127 [DEV-GATE] 执行安全回归：no_verify、伪造身份头、伪造 Forwarded、replay、签名篡改、算法降级、CORS、Actuator 暴露。
+- [ ] T128 [RELEASE] 执行 Redis/Kafka/Nacos/credential service/IdP 完整故障演练，验证每条 failure policy。
+- [ ] T129 [RELEASE] 生成运维 Runbook：告警、路由回滚、credential rotation、Redis 故障、Kafka 积压、证书/JWK 问题。
+- [ ] T130 [RELEASE] 更新 README：本地启动、配置、开发、测试、部署和安全注意事项。
+- [ ] T131 [RELEASE] 运行 `mvn -B -ntp clean verify`、镜像扫描、集成测试、性能测试并将结果归档到 `build/reports` 或 CI artifacts。
+- [ ] T132 [RELEASE] 对照 FR-001..FR-046、NFR-001..NFR-008 更新 traceability evidence，确保无未实现需求。
+- [ ] T133 [RELEASE] 运行 `$speckit-converge`；若追加任务，继续 Implement/Converge，直至无缺口。
 
 ## Dependencies and execution order
 
@@ -180,12 +182,13 @@
 - T033–T045 HTTP 边界必须先于认证和 crypto 上线。
 - T046–T056 必须先于 T057–T070 中依赖 principal/channel 的策略。
 - T071–T091 可以在认证/crypto 完成后由不同 Agent 并行开发，但共享 Filter 顺序和 Problem Details 契约。
-- T092–T109 依赖 route snapshot 和 security foundation。
-- T110–T120 可在核心功能稳定后并行。
-- T121–T133 必须在全部功能合并后执行。
+- T092–T097、T101–T109 依赖 route snapshot 和 security foundation；T098–T100 延后到发布准入，不阻塞 T101–T109。
+- T125–T127 是开发安全门禁，在相关功能完成后即可执行，不依赖 T110–T124。
+- T098–T100、T110–T124、T128–T133 都是 `[RELEASE]`；只有用户明确要求发布准入时才执行。
 
 ## Parallelization guidance
 
-- 可并行：T011–T016、T019–T020；T033/T042/T043/T044；T057–T060；T072–T078；T110–T119。
+- 常规开发可并行：T011–T016、T019–T020；T033/T042/T043/T044；T057–T060；T072–T078。
+- 发布阶段可并行：T098–T100、T110–T119、T121–T124。
 - 不可由多个 Agent 同时修改：runtime snapshot 激活器、全局 Filter order 常量、SecurityWebFilterChain、主 `application.yml`、route schema。
 - 子 Agent 可做只读审计、测试编写和独立 adapter；主 Agent 负责集成。

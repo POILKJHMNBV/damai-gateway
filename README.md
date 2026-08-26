@@ -27,7 +27,7 @@
 - 仅由 `real-infra` profile 执行的联合 Spring Context 测试，以及 Nacos、Redis、Kafka 直连冒烟测试；
 - 只运行 `mvn -B -ntp clean verify` 的最小 GitHub Actions 流水线；
 - Codex 的项目级 `AGENTS.md`；
-- `local` 和 `real-infra` profile 配置。
+- `local` 和包含本地虚拟机开发默认值的 `real-infra` profile 配置。
 
 ## 当前明确不包含
 
@@ -85,32 +85,34 @@ com.damai.gateway
 
 ## 本地启动
 
-默认 `local` profile 不连接 Nacos、Redis、Kafka 或 OAuth issuer：
+默认 `real-infra` profile 使用 `application-real-infra.yml` 中的本地虚拟机地址和
+开发凭据连接 Nacos、Redis、Kafka，方便 Codex 直接启动和验证：
 
 ```bash
 mvn spring-boot:run
 ```
 
-启用本机真实基础设施 profile：
+需要离线开发、不连接外部组件时显式启用 `local`：
 
 ```bash
-mvn spring-boot:run -Dspring-boot.run.profiles=real-infra
+mvn spring-boot:run -Dspring-boot.run.profiles=local
 ```
 
 `real-infra` profile 从 `NACOS_SERVER_ADDR`、`NACOS_USERNAME`、`NACOS_PASSWORD`、
 `NACOS_CONFIG_GROUP`、`REDIS_HOST`、`REDIS_PORT`、`REDIS_PASSWORD`、
-`REDIS_DATABASE` 和 `KAFKA_BOOTSTRAP_SERVERS` 读取环境值。
-仓库当前不提供 `.env.example`，也不包含可用于生产的凭据。
+`REDIS_USERNAME`、`REDIS_DATABASE` 和 `KAFKA_BOOTSTRAP_SERVERS` 读取环境值。
+环境变量优先于文件中的本地虚拟机默认值。这些默认值已由仓库所有者明确授权，
+只能用于开发网络；生产 profile、镜像和部署清单必须使用 Secret reference。
 
 ## 验证
 
-普通验证不依赖外部组件，执行最小上下文测试和 ArchUnit 规则，并生成 JaCoCo 报告与 CycloneDX SBOM：
+普通验证不依赖外部组件，执行最小上下文测试和 ArchUnit 规则，并生成 JaCoCo 报告：
 
 ```bash
 mvn -B -ntp clean verify
 ```
 
-确认 Nacos、Redis、Kafka 可达并注入所需环境变量后，执行真实基础设施冒烟测试：
+确认本地虚拟机中的 Nacos、Redis、Kafka 已启动后，执行真实基础设施冒烟测试：
 
 ```bash
 mvn -B -ntp verify -Preal-infra

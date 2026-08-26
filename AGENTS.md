@@ -74,7 +74,7 @@ Use Reactor cancellation/finalization semantics for resource release. Any CPU-he
 - Never accept a client-controlled header that disables authentication, signature checks or authorization.
 - Strip external internal-identity headers before creating trusted downstream headers.
 - Do not log tokens, cookies, nonces, secrets, keys, request bodies or unredacted personal data.
-- No credentials, private URLs or secret defaults in Git.
+- No production credentials, production-private URLs or production secret defaults in Git. The repository owner explicitly permits local-VM development addresses and credentials in `application-real-infra.yml`; never reuse them in production profiles or deployment assets.
 - Nacos discovery locator must remain disabled; only explicit approved routes may be public.
 - Retry non-idempotent requests only when the route explicitly allows it and an idempotency key is required.
 
@@ -86,6 +86,13 @@ Use Reactor cancellation/finalization semantics for resource release. Any CPU-he
 - Request-time remote lookups must be justified by the spec; prefer immutable local snapshots refreshed asynchronously.
 
 ## Testing
+
+### Workstation real infrastructure
+
+- The tracked `application-real-infra.yml` contains the repository owner's local-VM Nacos, Redis and Kafka defaults so Codex can start and test without recreating environment variables.
+- Treat those defaults as development-only. Environment variables may override them; production profiles and deployment assets must use Secret references.
+- `mvn -B -ntp clean verify` must remain independent of external infrastructure.
+- Run `mvn -B -ntp verify -Preal-infra` only when real-component validation is in scope; report each component's result separately.
 
 Every behavior change requires the narrowest useful test:
 

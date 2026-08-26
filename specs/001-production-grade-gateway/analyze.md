@@ -1,8 +1,8 @@
 # Cross-Artifact Consistency Analysis
 
-**Analyzed**: 2026-08-25  
+**Analyzed**: 2026-08-26
 **Artifacts**: spec.md, clarify.md, plan.md, research.md, data-model.md, tasks.md, contracts/*  
-**Result**: **GO — ready for `$speckit-implement`**
+**Result**: **GO — core development ready; release-admission work explicitly deferred**
 
 ## 1. Executive summary
 
@@ -80,11 +80,11 @@
 
 ## 4. Medium risks and mitigations
 
-### RISK-01: Spring/Nacos release compatibility
+### RISK-01: Fixed Spring/Nacos baseline regression
 
-**Risk**: Latest Spring Boot patch and Spring Cloud Alibaba GA may not be aligned.  
-**Mitigation**: T001/T002 are hard gates; use GA BOM only; no SNAPSHOT; record ADR.  
-**Residual**: Low after startup/integration test.
+**Risk**: A later task may accidentally upgrade or override the accepted BOM.
+**Mitigation**: Constitution, baseline override, plan, clarify, research, POM and ADR now agree on Java 17 / Boot 3.3.0 / Cloud 2023.0.2 / Alibaba 2023.0.1.0; Enforcer and startup tests remain gates.
+**Residual**: Low while dependency changes receive `clean verify` and real-infra evidence.
 
 ### RISK-02: Legacy crypto protocol ambiguity
 
@@ -128,7 +128,7 @@ The following are intentionally unresolved values, not requirement ambiguities:
 - actual channel keys and legacy test vectors
 - real cluster sizing and alert destinations
 
-All must be external configuration; tasks explicitly prohibit hardcoding.
+Production values must remain external configuration. The repository owner explicitly authorizes local-VM Nacos/Redis/Kafka addresses and development credentials in `application-real-infra.yml`; they are test-only and excluded from production assets.
 
 ## 7. Implement readiness gates
 
@@ -139,9 +139,11 @@ Before writing production code, Codex must verify:
 - [x] Plan defines stack, boundaries, tests and deployment.
 - [x] Tasks cover all requirements and order dependencies.
 - [x] Contracts exist for config/admin/error formats.
-- [x] Version compatibility is a first task, not an assumption.
+- [x] Version compatibility is fixed and T001/T002 evidence exists; Codex does not repeat version selection.
+- [x] `.specify/feature.json` pins the active feature directory and the project constitution is populated.
+- [x] Non-critical cache/docs, platform, scan, long performance and full fault exercises are marked `[RELEASE]`.
 - [x] No requirement asks Codex to preserve known insecure behavior.
 
 ## 8. Final recommendation
 
-**GO**. Run `$speckit-implement` using `implementation-handoff.md`. Do not skip version gates, legacy protocol test vectors, performance evidence or `$speckit-converge`.
+**GO**. Run `$speckit-implement` using explicit task IDs and `implementation-handoff.md`. Routine development skips `[RELEASE]` tasks, but must retain `[DEV-GATE]` reactive, memory and security checks. Legacy compatibility still cannot be certified without sanitized golden vectors. Execute performance, deployment evidence and `$speckit-converge` during explicit release admission.

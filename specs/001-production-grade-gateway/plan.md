@@ -8,10 +8,10 @@
 
 ## 2. Technical Context
 
-- **Language**: Java 21
-- **Build**: Maven Wrapper, Maven Enforcer
-- **Framework**: Spring Boot 4.x, Spring Cloud 2025.1.x, Spring Cloud Gateway Server WebFlux
-- **Discovery/Config**: Nacos via mutually compatible Spring Cloud Alibaba GA BOM; static fallback
+- **Language**: Java 17 (`--release 17`)
+- **Build**: Host Maven 3.8.4–3.x, Maven Enforcer
+- **Framework**: Spring Boot 3.3.0, Spring Cloud 2023.0.2, Spring Cloud Gateway Server WebFlux
+- **Discovery/Config**: Spring Cloud Alibaba 2023.0.1.0 with Nacos; static fallback
 - **Security**: Spring Security Reactive OAuth2 Resource Server, Nimbus JWT, route policy authorization
 - **State**: Redis reactive client, Caffeine bounded local cache
 - **Events**: Kafka reactive/non-blocking producer integration
@@ -21,15 +21,12 @@
 - **Deployment**: OCI container, Kubernetes + Helm
 - **Project type**: Standalone web service, single deployable artifact
 
-### 2.1 Version gate
+### 2.1 Fixed version baseline
 
-T001/T002 必须完成：
-
-1. 读取官方 Spring Boot/Spring Cloud/Spring Cloud Alibaba 兼容矩阵。
-2. 选择最新互相兼容的 GA BOM。
-3. 创建最小 Gateway + Nacos + Redis 启动测试。
-4. 生成 `docs/adr/ADR-001-version-baseline.md`。
-5. 禁止使用 SNAPSHOT、手工覆盖不兼容大版本或关闭 compatibility verifier 来绕过问题。
+T001/T002 已完成并由 `BASELINE-OVERRIDE.md` 与
+`docs/adr/ADR-001-version-baseline.md` 固定。后续 Codex 不再重新选择版本；只有
+用户明确修改基线或 POM/BOM 发生变化时才重跑版本准入。任何情况下都禁止使用
+SNAPSHOT、手工覆盖不兼容大版本或关闭 compatibility verifier 来绕过问题。
 
 ## 3. Constitution/quality gates
 
@@ -40,7 +37,7 @@ T001/T002 必须完成：
 - Every bounded resource has explicit size/time limit.
 - No secret/body/token logging.
 - Correct HTTP status by default.
-- Incremental phase completion; each phase runs `./mvnw verify`.
+- Incremental phase completion; each coherent task slice runs `mvn -B -ntp clean verify`.
 - Domain remains framework-free.
 - Production readiness requires load/failure/deployment evidence, not only unit tests.
 
@@ -240,12 +237,16 @@ Filter 顺序必须用常量和架构测试固定：
 
 ### Performance
 
+- 本节属于发布准入，不阻塞常规功能开发。
 - pass-through + JWT cache hit。
 - signature + decrypt + rate limit。
 - streaming。
 - 30 分钟稳定性、短时 burst、优雅停机。
 
 ## 16. Deployment plan
+
+本节属于发布准入。核心功能开发完成前只保留契约和配置接口，不要求日常任务构建
+镜像、部署 Kubernetes 或执行滚动升级演练。
 
 - Multi-stage build；runtime image 非 root。
 - readOnlyRootFilesystem；临时目录单独挂载。
@@ -257,18 +258,29 @@ Filter 顺序必须用常量和架构测试固定：
 
 ## 17. Phased delivery
 
-1. Foundation/version/architecture
-2. Routing/config snapshot
-3. HTTP boundary/observability/error baseline
-4. JWT + legacy auth + authorization
-5. Channel credentials/signature/replay/encryption
-6. Rate limiting/bulkhead/risk
-7. Timeout/circuit breaker/retry/fallback
-8. Canary/streaming/cache/docs
-9. Management/deployment/security supply chain
-10. Performance/fault/convergence
+### Development track
 
-每阶段必须可运行、可测试、可回滚；不得等到最后才补测试。
+1. Foundation/version/architecture（已完成）
+2. Domain models/application ports/architecture enforcement
+3. Routing/config snapshot
+4. HTTP boundary/observability/error baseline
+5. JWT + legacy auth + authorization
+6. Channel credentials/signature/replay/encryption
+7. Rate limiting/bulkhead/risk
+8. Timeout/circuit breaker/retry/fallback
+9. Canary/streaming and management operations
+10. Event-loop、内存边界与安全回归开发门禁
+
+### Release-admission track
+
+1. 非关键响应缓存与 OpenAPI 聚合收口。
+2. Container、Kubernetes、供应链与扫描资产。
+3. 完整性能、30 分钟 soak、真实依赖故障和部署演练。
+4. Runbook、最终 traceability、Converge 和发布证据归档。
+
+每个开发阶段必须可运行、可测试、可回滚。`tasks.md` 中标记 `[RELEASE]` 的任务
+不阻塞日常编码，只有用户明确要求发布准入时才执行；安全回归和响应式边界测试不得
+因发布任务延期而省略。
 
 ## 18. Complexity tracking
 

@@ -19,9 +19,9 @@
 | ID | Question | Resolved decision | Rationale |
 |---|---|---|---|
 | CL-006 | WebFlux 还是 MVC？ | Spring Cloud Gateway Server WebFlux。 | 高并发代理、流式协议和响应式生态。 |
-| CL-007 | Java 版本？ | Java 21 LTS。 | 成熟、长期支持、生态兼容性好。 |
-| CL-008 | Spring 版本如何选择？ | T001 先选择“最新互相兼容的 GA BOM 组合”；不得凭猜测混用 Boot/Cloud/Alibaba。 | 当前 Spring Boot 4.1 与 Spring Cloud Alibaba GA 兼容存在时间差。 |
-| CL-009 | 构建工具？ | Maven Wrapper；禁止依赖开发机全局 Maven 版本。 | 可重复构建。 |
+| CL-007 | Java 版本？ | 固定 Java 17，生产代码使用 `--release 17`。 | 与已验收的运行基线一致。 |
+| CL-008 | Spring 版本如何选择？ | 固定 Spring Boot 3.3.0、Spring Cloud 2023.0.2、Spring Cloud Alibaba 2023.0.1.0；后续不得自行选择“最新 GA”。 | T001/T002 已完成 BOM 和共同启动验证。 |
+| CL-009 | 构建工具？ | 使用主机 `mvn`，版本为 3.8.4 或更新的 3.x；禁止 Maven 4。 | 与固定构建基线和 CI 命令一致。 |
 | CL-010 | 服务发现？ | Nacos 为默认适配器；本地静态 URI 为开发/灾备模式。 | 保留旧系统能力并支持无 Nacos 测试。 |
 
 ## 3. Routing and configuration decisions
@@ -95,7 +95,7 @@
 
 ## 10. Environment values to supply later (non-blocking)
 
-以下值不得硬编码；实现时使用配置占位符和示例值：
+除仓库所有者授权的 `application-real-infra.yml` 本地虚拟机开发默认值外，以下生产值不得硬编码；实现时使用配置占位符和 Secret reference：
 
 - OAuth issuer URI、audience、JWKS 缓存策略。
 - Nacos server、namespace、group、认证信息。
@@ -107,4 +107,4 @@
 - 管理端口、管理网段和管理客户端凭证。
 - 生产 SLO 告警阈值与压测机器规格。
 
-这些值只影响部署，不改变领域与应用设计，因此不阻塞 `$speckit-implement`。
+本地虚拟机默认值只用于 Codex 开发验证，不得复制到生产 profile、镜像或部署清单。其余值只影响部署，不改变领域与应用设计，因此不阻塞 `$speckit-implement`。

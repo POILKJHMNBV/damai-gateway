@@ -5,8 +5,7 @@ spring:
   application:
     name: damai-gateway
   profiles:
-    default: local
-    active: real-infra, local
+    default: real-infra
   cloud:
     gateway:
       enabled: true
