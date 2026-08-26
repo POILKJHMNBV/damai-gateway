@@ -15,29 +15,19 @@
 
 该版本组合由仓库约束固定，Codex 不得自行升级。
 
-## 使用方式
-
-本包设计为现有 `POILKJHMNBV/damai-gateway` 仓库的脚手架覆盖层：
-
-1. 备份当前仓库或创建新分支。
-2. 将本包内容复制到仓库根目录。
-3. 保留原仓库 `specs/001-production-grade-gateway/` 中的所有规格文件。
-4. 保留本包新增的 `BASELINE-OVERRIDE.md`，它只覆盖旧规格中的 Java/Spring 版本选择。
-5. 所有平台执行 `mvn -B -ntp clean verify`。
-6. 让 Codex先阅读 `AGENTS.md`，再按明确的 task ID 开发。
-
 ## 当前包含
 
 - 固定版本的 `pom.xml`；
 - WebFlux Gateway、Nacos、Reactive Redis、Security、Resilience4j、Kafka、Actuator 等后续实现所需依赖；
 - DDD-lite/六边形包结构；
-- Maven Enforcer、JaCoCo、可选 CycloneDX SBOM；
-- 最小 Spring Boot 启动测试；
-- ArchUnit 依赖方向测试；
-- GitHub Actions 验证工作流；
-- 非 root 容器骨架；
-- Codex 的 `AGENTS.md` 与 gateway SDD skill；
-- 本地和 Nacos profile 示例，所有敏感配置均由环境变量注入。
+- Maven Enforcer、JaCoCo、Spotless 和 SpotBugs 验证；
+- 独立的 `sbom` profile 生成 CycloneDX SBOM；依赖漏洞扫描暂缓至生产准入阶段；
+- `local` profile 下不连接外部基础设施的最小 Spring Boot 启动测试；
+- domain/application 分层、生产代码禁用框架和阻塞 API 的 ArchUnit 测试；
+- 仅由 `real-infra` profile 执行的联合 Spring Context 测试，以及 Nacos、Redis、Kafka 直连冒烟测试；
+- 只运行 `mvn -B -ntp clean verify` 的最小 GitHub Actions 流水线；
+- Codex 的项目级 `AGENTS.md`；
+- `local` 和 `real-infra` profile 配置。
 
 ## 当前明确不包含
 
@@ -56,6 +46,10 @@
 - Kafka 审计实现；
 - OpenTelemetry 导出；
 - 业务接口或 Dubbo 集成。
+- Dockerfile、容器镜像或 Kubernetes/Helm 资产；
+- 容器扫描、secret scanning 或完整供应链门禁；
+- Nacos Config 生效、服务发现后的 `lb://` 网关转发验证；
+- 性能、故障演练及生产就绪性结论。
 
 这些功能必须由 Codex 根据 `specs/001-production-grade-gateway` 分阶段实现。
 
@@ -103,21 +97,37 @@ mvn spring-boot:run
 mvn spring-boot:run -Dspring-boot.run.profiles=real-infra
 ```
 
-环境变量示例见 `.env.example`。生产环境不得直接使用示例值。
+`real-infra` profile 从 `NACOS_SERVER_ADDR`、`NACOS_USERNAME`、`NACOS_PASSWORD`、
+`NACOS_CONFIG_GROUP`、`REDIS_HOST`、`REDIS_PORT`、`REDIS_PASSWORD`、
+`REDIS_DATABASE` 和 `KAFKA_BOOTSTRAP_SERVERS` 读取环境值。
+仓库当前不提供 `.env.example`，也不包含可用于生产的凭据。
 
 ## 验证
 
-普通验证不依赖外部组件：
+普通验证不依赖外部组件，执行最小上下文测试和 ArchUnit 规则，并生成 JaCoCo 报告与 CycloneDX SBOM：
 
 ```bash
 mvn -B -ntp clean verify
 ```
 
-确认 Nacos、Redis、Kafka 端口可达并注入所需凭据环境变量后，执行真实基础设施冒烟测试：
+确认 Nacos、Redis、Kafka 可达并注入所需环境变量后，执行真实基础设施冒烟测试：
 
 ```bash
 mvn -B -ntp verify -Preal-infra
 ```
+
+该 profile 的测试允许使用同步客户端，因为它只验证测试进程到真实基础设施的连通性，
+不属于生产请求链。联合测试验证 Gateway、Nacos Discovery/Config、Reactive Redis 和 Actuator
+能够在同一个 Spring Context 中启动，并确认没有业务 Route；冒烟测试检查 Nacos 服务状态、
+Redis 临时键生命周期和 Kafka 集群元数据。它不验证 `lb://` 路由或真实请求转发。
+
+可选生成 CycloneDX SBOM（不属于普通 `clean verify`）：
+
+```bash
+mvn -B -ntp verify -Psbom
+```
+
+本阶段不执行依赖漏洞扫描，也不在当前 GitHub Actions 中配置扫描工具；该事项暂缓至生产准入阶段。
 
 ## 给 Codex 的首轮任务建议
 

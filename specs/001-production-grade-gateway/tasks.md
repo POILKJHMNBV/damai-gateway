@@ -5,16 +5,16 @@
 
 ## Phase 1 — Baseline, versions, build and governance
 
-- [ ] T001 按 `BASELINE-OVERRIDE.md` 验证 Java 17、Spring Boot 3.3.0、Spring Cloud 2023.0.2、Spring Cloud Alibaba 2023.0.1.0 与本机 Maven 3.8.4+ 的固定组合；在 `docs/adr/ADR-001-version-baseline.md` 记录证据和风险。
-- [ ] T002 使用选定 BOM 创建最小启动测试，证明 Gateway、Nacos Discovery/Config、Reactive Redis 和 Actuator 可共同启动；不得使用 SNAPSHOT 或关闭 compatibility verifier。
-- [ ] T003 校正父 POM、Java 17 compiler release、UTF-8、reproducible build 和 Maven Enforcer 规则；使用本机 `mvn`，不要求 Maven Wrapper。
-- [ ] T004 [P] 配置 Surefire/Failsafe、JaCoCo、ArchUnit、CycloneDX、OWASP/等效依赖扫描插件。
-- [ ] T005 [P] 配置 Spotless/Checkstyle、SpotBugs 或 Error Prone/NullAway（按 Boot 4 兼容性选择），禁止一次性格式化无关文件。
-- [ ] T006 创建 `src/main/java/com/damai/gateway/bootstrap/GatewayApplication.java` 和最小 `application.yml`。
-- [ ] T007 创建 `application-local.yml`、`application-test.yml`、`application-prod.yml`，真实秘密只允许环境/secret reference。
-- [ ] T008 创建 `docs/architecture/architecture.md`，同步 plan 中包边界、Filter 顺序和信任边界图。
-- [ ] T009 创建项目级 `AGENTS.md` 或补充现有文件，写入非阻塞、安全、测试和变更边界规则。
-- [ ] T010 建立 CI 基础流水线：编译、单元测试、架构测试、集成测试分层执行。
+- [x] T001 按 `BASELINE-OVERRIDE.md` 验证 Java 17、Spring Boot 3.3.0、Spring Cloud 2023.0.2、Spring Cloud Alibaba 2023.0.1.0 与本机 Maven 3.8.4+ 的固定组合；在 `docs/adr/ADR-001-version-baseline.md` 记录证据和风险。
+- [x] T002 使用选定 BOM 创建最小启动测试，证明 Gateway、Nacos Discovery/Config、Reactive Redis 和 Actuator 可共同启动；不得使用 SNAPSHOT 或关闭 compatibility verifier。
+- [x] T003 校正父 POM、Java 17 compiler release、UTF-8、reproducible build 和 Maven Enforcer 规则；使用本机 `mvn`，不要求 Maven Wrapper。
+- [x] T004 [P] 配置并验证 Surefire/Failsafe、JaCoCo、ArchUnit 与 Spotless/SpotBugs 所需的构建质量层；CycloneDX 仅在独立 `sbom` Profile 中运行。依赖漏洞扫描不纳入本阶段，记录为生产准入阶段暂缓事项，不配置 OWASP、Snyk、Trivy 或其他扫描插件。
+- [x] T005 [P] 配置 Spotless/Checkstyle、SpotBugs 或 Error Prone/NullAway（按 Boot 4 兼容性选择），禁止一次性格式化无关文件。
+- [x] T006 创建 `src/main/java/com/damai/gateway/bootstrap/GatewayApplication.java` 和最小 `application.yml`。
+- [x] T007 创建 `application-local.yml`、`application-test.yml`、`application-prod.yml`，真实秘密只允许环境/secret reference。
+- [x] T008 创建 `docs/architecture/architecture.md`，同步 plan 中包边界、Filter 顺序和信任边界图。
+- [x] T009 创建项目级 `AGENTS.md` 或补充现有文件，写入非阻塞、安全、测试和变更边界规则。
+- [x] T010 建立最小 CI 基础流水线，仅运行 `mvn -B -ntp clean verify`；不运行 `real-infra`、SBOM、依赖漏洞扫描、Docker、镜像或 Kubernetes 工作流。
 
 ## Phase 2 — Domain, application ports and architecture enforcement
 

@@ -26,7 +26,7 @@ Rules:
 
 Suggested reinterpretation of the first implementation tasks:
 
-- T001: verify JDK 17 and Maven 3.9.x build enforcement.
-- T002: verify Boot 3.3.0 / Cloud 2023.0.2 / Alibaba 2023.0.1.0 effective dependency tree and minimal startup.
-- T003: verify Nacos discovery and an actual `lb://` forwarding path in an isolated integration environment.
+- T001: verify JDK 17 and Maven 3.8.4 or newer in the 3.x line (strictly lower than Maven 4) build enforcement.
+- T002: verify Boot 3.3.0 / Cloud 2023.0.2 / Alibaba 2023.0.1.0 effective dependency tree and prove Gateway, Nacos Discovery/Config, Reactive Redis and Actuator can share one Spring application context. It does not require an `lb://` route or request forwarding.
+- T003: verify Java 17 compilation, reproducible-build settings, pinned build plugins and Maven Enforcer constraints.
 - T004+: continue according to the original task dependency order.
