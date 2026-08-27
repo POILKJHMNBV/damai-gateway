@@ -91,3 +91,26 @@ This section supersedes the earlier incomplete audit for the current working tre
 - `DomainModelsTest`：6 个单元测试覆盖不可变集合、相等性（record 值语义）、边界范围、策略引用/协议一致性、凭证有效时间窗、非幂等重试、百分比范围和敏感信息脱敏。
 - `ArchitectureRulesTest`：6 个架构测试通过，确认 domain 只依赖 Java/domain 且不依赖 HTTP、Spring、Reactor、Gateway、Redis、Kafka、Nacos 或 WebClient 类型。
 - `mvn -B -ntp clean verify`：通过；13 个测试无失败/错误，Java 17 `--release` 编译、Spotless、SpotBugs（0 bugs）均通过。
+
+## 2026-08-27 — T017–T018 application ports and service contracts
+
+### Scope
+
+本次只实现 T017、T018。未实施 T019、T020、T021 或 T022 之后的任务，也未创建任何 Nacos、Redis、Kafka、WebFlux Filter 或其他 infrastructure adapter。
+
+### T017 port decisions
+
+- `RoutePolicySource`、`RuntimeSnapshotStore`、`ChannelCredentialProvider`、`LegacySessionRepository`、`ReplayNonceStore`、`RateLimitEngine`、`AuditEventPublisher`、`SecretProvider` 全部属于 `application.port.out`，因为它们由应用服务调用并隔离外部系统。
+- 异步边界统一采用 JDK `CompletionStage`；不存在 Spring、Reactor、WebFlux、Gateway、Redis、Kafka、Nacos、WebClient 或 infrastructure 类型。
+- 查询结果使用 `Optional` 表达“没有可用值”，策略和决策沿用 T011–T016 的不可变领域类型。`SecretMaterial` 只在端口边界以复制字节值对象传递，构造、读取和文本表示均避免泄露内容。
+
+### T018 service boundaries
+
+- 路由部分由 `RoutePolicyValidationService` 和 `RoutePolicyActivationService` 分离校验与激活，并使用 `ValidateRoutePolicyCommand`、`ActivateRoutePolicyCommand`、`ValidationResult`、`PolicyViolation`、`RoutePolicyActivationResult` 和 `IdempotencyKey` 表达输入输出。
+- 访问、流量、灰度、审计分别使用独立 query/command、result 和 service interface；不引入一个无业务语义的通用 Manager 或空实现。
+- 输入输出 record 在构造时拒绝空引用、空文本、无效幂等标识和 `valid`/违规列表不一致的结果；集合使用不可变副本，幂等标识和敏感材料的文本输出脱敏。
+
+### Test evidence
+
+- `ApplicationContractsTest`：4 个单元测试覆盖敏感字节防御复制与脱敏、校验结果一致性、幂等标识边界、查询/命令非空约束和审计命令。
+- `mvn -B -ntp clean verify`：通过；17 个测试无失败/错误，Java 17 `--release` 编译、Spotless、SpotBugs（0 bugs）均通过。
