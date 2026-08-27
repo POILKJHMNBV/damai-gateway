@@ -126,3 +126,29 @@ This section supersedes the earlier incomplete audit for the current working tre
 - `application.service` 仅保留 `package-info.java`；没有创建 ServiceImpl、Manager 或固定值空实现。T017 的八个出站端口继续位于 `application.port.out`。
 - `ApplicationContractsTest` 增加能力包归属和方法签名断言；当前共 5 个应用契约测试。
 - `mvn -B -ntp clean verify`：通过；18 个测试无失败/错误，Java 17 `--release` 编译、Spotless、SpotBugs（0 bugs）均通过。
+
+## 2026-08-27 — T019–T020 architecture and static safety rules
+
+### Scope
+
+本次只实现 T019、T020。T021、T022 及后续任务均未实施；未创建 application.service 占位实现，也未修改生产运行代码或依赖版本。
+
+### T019 architecture evidence
+
+- `ArchitectureRulesTest` 保留并继续执行 domain 仅依赖 Java/domain、domain 不依赖 HTTP API、application 不依赖 infrastructure、domain 不依赖 application/interfaces/infrastructure 的既有断言。
+- 新增 application 对 WebFlux、Gateway、Redis、Kafka、Nacos、WebClient/Reactor、interfaces 和 infrastructure 的禁止依赖规则。
+- 新增 interfaces 禁止依赖 `application.port.out` 的规则；`application.port.in` 不在禁止集合中，因此入站适配器仍可依赖入站端口。
+- 新增 `application.service` 允许依赖 Java、domain、`application.port.in` 和 `application.port.out` 的规则，并使用 `allowEmptyShould(true)`，保持预留包可为空。
+- 新增 infrastructure 禁止依赖 `application.service` 和 interfaces 的规则；未禁止其依赖或实现 `application.port.out`。
+
+### T020 static safety evidence
+
+- 生产依赖禁用规则覆盖 RestTemplate/OpenFeign、Jedis、同步 RedisTemplate/StringRedisTemplate、JDBC/JPA/MyBatis/Dubbo，以及 Java/厂商兼容包。
+- 方法调用规则覆盖 Reactor `block`/`blockOptional`、`Future.get`/`join`（包括 `toFuture().get` 的 Future 终端调用）、`Thread.sleep`/`join` 和阻塞式 `Semaphore.acquire`/`acquireUninterruptibly`。
+- 新增 `ThreadLocal` 与 `InheritableThreadLocal` 生产依赖禁止规则；ArchUnit importer 排除测试类，避免测试夹具绕过或污染生产规则。
+- 既有架构和阻塞断言均未删除、降低或绕过。
+
+### Validation evidence
+
+- `mvn -B -ntp clean verify`: **PASS** on 2026-08-27; 23 个测试无失败/错误/跳过，其中 `ArchitectureRulesTest` 运行 11 个规则测试；Java 17 `--release` 编译、Spotless 检查和 SpotBugs（0 bugs）均通过。
+- T021 保持未勾选；T022 及之后任务保持未勾选。本次未运行 `$speckit-converge`，未 commit、未 push。

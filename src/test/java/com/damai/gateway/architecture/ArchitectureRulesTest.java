@@ -1,5 +1,6 @@
 package com.damai.gateway.architecture;
 
+import com.tngtech.archunit.base.DescribedPredicate;
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaMethodCall;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
@@ -27,12 +28,20 @@ class ArchitectureRulesTest {
             "redis.clients.jedis.",
             "org.springframework.data.redis.core.RedisTemplate",
             "org.springframework.data.redis.core.StringRedisTemplate",
+            "java.sql.",
+            "javax.sql.",
             "org.springframework.jdbc.",
             "jakarta.persistence.",
             "javax.persistence.",
+            "org.hibernate.",
             "org.mybatis.",
             "org.apache.ibatis.",
-            "org.apache.dubbo.");
+            "org.apache.dubbo.",
+            "com.alibaba.dubbo.");
+
+    private static final Set<String> FORBIDDEN_REQUEST_STATE_TYPES = Set.of(
+            "java.lang.ThreadLocal",
+            "java.lang.InheritableThreadLocal");
 
     private final ClassFileImporter importer = new ClassFileImporter()
             .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS);
@@ -69,6 +78,57 @@ class ArchitectureRulesTest {
     }
 
     @Test
+    void applicationDoesNotDependOnInboundAdaptersOrRuntimeFrameworks() {
+        // 应用层只表达用例编排和端口契约，不能把请求框架或外部运行时带入核心边界。
+        ArchRule rule = noClasses()
+                .that().resideInAPackage("..application..")
+                .should().dependOnClassesThat(applicationForbiddenDependency())
+                .allowEmptyShould(true);
+
+        rule.check(importer.importPackages(BASE_PACKAGE));
+    }
+
+    @Test
+    void interfacesDoNotDependOnOutboundPorts() {
+        // 入站适配器可以调用入站端口，但不能绕过应用用例直接取得 Redis/Kafka 等出站能力。
+        ArchRule rule = noClasses()
+                .that().resideInAPackage("..interfaces..")
+                .should().dependOnClassesThat().resideInAPackage("..application.port.out..")
+                .allowEmptyShould(true);
+
+        rule.check(importer.importPackages(BASE_PACKAGE));
+    }
+
+    @Test
+    void applicationServicesMayDependOnPortsAndDomainAndMayRemainEmpty() {
+        // service 是实现预留包；它允许依赖两侧端口和领域模型，空包不需要虚假实现来满足规则。
+        ArchRule rule = classes()
+                .that().resideInAPackage("..application.service..")
+                .should().onlyDependOnClassesThat()
+                .resideInAnyPackage(
+                        "java..",
+                        "com.damai.gateway.application.service..",
+                        "com.damai.gateway.application.port.in..",
+                        "com.damai.gateway.application.port.out..",
+                        "com.damai.gateway.domain..")
+                .allowEmptyShould(true);
+
+        rule.check(importer.importPackages(BASE_PACKAGE));
+    }
+
+    @Test
+    void infrastructureDoesNotDependOnApplicationServicesOrInterfaces() {
+        // 基础设施只能实现端口并连接外部系统，禁止反向依赖应用服务或入站适配器。
+        ArchRule rule = noClasses()
+                .that().resideInAPackage("..infrastructure..")
+                .should().dependOnClassesThat()
+                .resideInAnyPackage("..application.service..", "..interfaces..")
+                .allowEmptyShould(true);
+
+        rule.check(importer.importPackages(BASE_PACKAGE));
+    }
+
+    @Test
     void domainDoesNotDependOnOuterLayers() {
         ArchRule rule = noClasses()
                 .that().resideInAPackage("..domain..")
@@ -90,6 +150,16 @@ class ArchitectureRulesTest {
     }
 
     @Test
+    void productionCodeDoesNotUseRequestThreadLocals() {
+        ArchRule rule = noClasses()
+                .that().resideInAPackage("com.damai.gateway..")
+                .should().dependOnClassesThat(requestStateType())
+                .allowEmptyShould(true);
+
+        rule.check(importer.importPackages(BASE_PACKAGE));
+    }
+
+    @Test
     void productionCodeDoesNotCallBlockingApis() {
         ArchRule rule = classes()
                 .that().resideInAPackage("com.damai.gateway..")
@@ -99,8 +169,30 @@ class ArchitectureRulesTest {
         rule.check(importer.importPackages(BASE_PACKAGE));
     }
 
-    private static com.tngtech.archunit.base.DescribedPredicate<JavaClass> forbiddenProductionFramework() {
-        return new com.tngtech.archunit.base.DescribedPredicate<>("a forbidden production framework") {
+    private static DescribedPredicate<JavaClass> applicationForbiddenDependency() {
+        return new DescribedPredicate<>("a forbidden application dependency") {
+            @Override
+            public boolean test(JavaClass javaClass) {
+                String className = javaClass.getName();
+                return className.startsWith("org.springframework.web.reactive.")
+                        || className.startsWith("org.springframework.web.server.")
+                        || className.startsWith("org.springframework.http.")
+                        || className.startsWith("org.springframework.cloud.gateway.")
+                        || className.startsWith("org.springframework.data.redis.")
+                        || className.startsWith("io.lettuce.core.")
+                        || className.startsWith("reactor.")
+                        || className.startsWith("org.springframework.kafka.")
+                        || className.startsWith("org.apache.kafka.")
+                        || className.startsWith("com.alibaba.nacos.")
+                        || className.startsWith("com.alibaba.cloud.nacos.")
+                        || className.startsWith("com.damai.gateway.interfaces.")
+                        || className.startsWith("com.damai.gateway.infrastructure.");
+            }
+        };
+    }
+
+    private static DescribedPredicate<JavaClass> forbiddenProductionFramework() {
+        return new DescribedPredicate<>("a forbidden production framework") {
             @Override
             public boolean test(JavaClass javaClass) {
                 String className = javaClass.getName();
@@ -109,8 +201,19 @@ class ArchitectureRulesTest {
         };
     }
 
-    private static com.tngtech.archunit.base.DescribedPredicate<JavaClass> httpApi() {
-        return new com.tngtech.archunit.base.DescribedPredicate<>("an HTTP API") {
+    private static DescribedPredicate<JavaClass> requestStateType() {
+        return new DescribedPredicate<>("a request ThreadLocal type") {
+            @Override
+            public boolean test(JavaClass javaClass) {
+                String className = javaClass.getName();
+                return FORBIDDEN_REQUEST_STATE_TYPES.stream()
+                        .anyMatch(type -> className.equals(type) || className.startsWith(type + "$"));
+            }
+        };
+    }
+
+    private static DescribedPredicate<JavaClass> httpApi() {
+        return new DescribedPredicate<>("an HTTP API") {
             @Override
             public boolean test(JavaClass javaClass) {
                 String className = javaClass.getName();
