@@ -1,4 +1,4 @@
-package com.damai.gateway.application.service;
+package com.damai.gateway.application.port.in.routing;
 
 /**
  * 配置激活操作的幂等标识；只保存有限长度文本，诊断输出固定脱敏。

@@ -1,10 +1,10 @@
-package com.damai.gateway.application.service;
+package com.damai.gateway.application.port.in.access;
 
 import com.damai.gateway.domain.access.AccessRequest;
 import com.damai.gateway.domain.access.SecurityPolicy;
 
 /**
- * 访问判断查询；把请求事实和已解析策略成对传入，避免服务自行读取 HTTP 上下文。
+ * 访问判断查询；把请求事实和已解析策略成对传入，避免用例自行读取 HTTP 上下文。
  *
  * @param request 已完成规范化和信任边界处理的请求事实
  * @param policy 当前路由的安全策略

@@ -25,7 +25,7 @@
 - [x] T015 [P] 创建 `domain/routing`/`release` 中 `ResiliencePolicy`、`CanaryPolicy`、`ReleaseTarget`。
 - [x] T016 [P] 创建 `domain/audit/GatewayAuditEvent` 和事件类型/decision code 枚举。
 - [x] T017 创建 application ports：`RoutePolicySource`, `RuntimeSnapshotStore`, `ChannelCredentialProvider`, `LegacySessionRepository`, `ReplayNonceStore`, `RateLimitEngine`, `AuditEventPublisher`, `SecretProvider`。实现证据：8 个端口均位于 `application.port.out`，使用纯 Java `CompletionStage`/`Optional`，未创建 adapter。
-- [x] T018 在 `src/main/java/com/damai/gateway/application/service/` 定义 route validation/activation、access、traffic、canary、audit 的输入输出契约和组合边界；禁止创建返回固定值的空实现，实际实现随首次使用它的用户场景任务落地。实现证据：已新增不可变 command/query/result 与 6 个服务边界接口，未创建 ServiceImpl/Manager。
+- [x] T018 在 `src/main/java/com/damai/gateway/application/port/in/{routing,access,traffic,release,audit}/` 定义 route validation/activation、access、traffic、canary、audit 的输入输出契约和组合边界；`application.service` 仅作具体应用服务实现预留包。禁止创建返回固定值的空实现，实际实现随首次使用它的用户场景任务落地。实现证据：19 个不可变 command/query/result/枚举/用例值对象按业务能力归入 `application.port.in`，并定义 6 个入站用例接口（`RoutePolicyValidationUseCase`、`RoutePolicyActivationUseCase`、`AccessEvaluationUseCase`、`TrafficEvaluationUseCase`、`CanarySelectionUseCase`、`AuditRecordingUseCase`）；T017 的 8 个出站端口继续位于 `application.port.out`，未创建 ServiceImpl/Manager。
 - [ ] T019 [P] 创建 ArchUnit 测试，禁止 domain/application 依赖 WebFlux、Gateway、Redis、Kafka、Nacos、WebClient 和 infrastructure。
 - [ ] T020 [P] 创建 ArchUnit/静态规则，禁止生产代码使用 `RestTemplate`、OpenFeign、`Future.get`、`Thread.sleep`、同步 RedisTemplate 和普通请求 ThreadLocal。
 - [ ] T021 为 T011–T018 的 value object、校验和 decision 编写单元测试。

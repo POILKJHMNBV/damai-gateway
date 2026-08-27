@@ -1,14 +1,22 @@
 package com.damai.gateway.application;
 
 import com.damai.gateway.application.port.out.SecretMaterial;
-import com.damai.gateway.application.service.AccessEvaluationQuery;
-import com.damai.gateway.application.service.ActivateRoutePolicyCommand;
-import com.damai.gateway.application.service.CanarySelectionQuery;
-import com.damai.gateway.application.service.CanarySelectionResult;
-import com.damai.gateway.application.service.IdempotencyKey;
-import com.damai.gateway.application.service.PolicyViolation;
-import com.damai.gateway.application.service.RecordAuditEventCommand;
-import com.damai.gateway.application.service.ValidationResult;
+import com.damai.gateway.application.port.in.access.AccessEvaluationQuery;
+import com.damai.gateway.application.port.in.access.AccessEvaluationUseCase;
+import com.damai.gateway.application.port.in.audit.AuditRecordingUseCase;
+import com.damai.gateway.application.port.in.audit.RecordAuditEventCommand;
+import com.damai.gateway.application.port.in.release.CanarySelectionQuery;
+import com.damai.gateway.application.port.in.release.CanarySelectionResult;
+import com.damai.gateway.application.port.in.release.CanarySelectionUseCase;
+import com.damai.gateway.application.port.in.routing.ActivateRoutePolicyCommand;
+import com.damai.gateway.application.port.in.routing.IdempotencyKey;
+import com.damai.gateway.application.port.in.routing.PolicyViolation;
+import com.damai.gateway.application.port.in.routing.RoutePolicyActivationUseCase;
+import com.damai.gateway.application.port.in.routing.RoutePolicyValidationUseCase;
+import com.damai.gateway.application.port.in.routing.ValidateRoutePolicyCommand;
+import com.damai.gateway.application.port.in.routing.ValidationResult;
+import com.damai.gateway.application.port.in.traffic.TrafficEvaluationQuery;
+import com.damai.gateway.application.port.in.traffic.TrafficEvaluationUseCase;
 import com.damai.gateway.domain.access.SecurityPolicy;
 import com.damai.gateway.domain.audit.AuditDecisionCode;
 import com.damai.gateway.domain.audit.AuditEventType;
@@ -100,6 +108,46 @@ class ApplicationContractsTest {
 
         assertEquals(AuditEventType.RATE_LIMITED, command.event().eventType());
         assertThrows(IllegalArgumentException.class, () -> new RecordAuditEventCommand(null));
+    }
+
+    @Test
+    void inboundUseCasesStayGroupedByCapabilityWithoutChangingSignatures() throws NoSuchMethodException {
+        assertEquals(6, List.of(
+                RoutePolicyValidationUseCase.class,
+                RoutePolicyActivationUseCase.class,
+                AccessEvaluationUseCase.class,
+                TrafficEvaluationUseCase.class,
+                CanarySelectionUseCase.class,
+                AuditRecordingUseCase.class).size());
+        assertEquals("com.damai.gateway.application.port.in.routing",
+                RoutePolicyValidationUseCase.class.getPackageName());
+        assertEquals("com.damai.gateway.application.port.in.access", AccessEvaluationUseCase.class.getPackageName());
+        assertEquals("com.damai.gateway.application.port.in.traffic", TrafficEvaluationUseCase.class.getPackageName());
+        assertEquals("com.damai.gateway.application.port.in.release", CanarySelectionUseCase.class.getPackageName());
+        assertEquals("com.damai.gateway.application.port.in.audit", AuditRecordingUseCase.class.getPackageName());
+
+        assertEquals(ValidationResult.class,
+                RoutePolicyValidationUseCase.class.getMethod("validate", ValidateRoutePolicyCommand.class)
+                        .getReturnType());
+        assertEquals(java.util.concurrent.CompletionStage.class,
+                RoutePolicyActivationUseCase.class.getMethod("activate", ActivateRoutePolicyCommand.class)
+                        .getReturnType());
+        assertTrue(RoutePolicyActivationUseCase.class.getMethod("activate", ActivateRoutePolicyCommand.class)
+                .getGenericReturnType().getTypeName().contains("RoutePolicyActivationResult"));
+        assertEquals(java.util.concurrent.CompletionStage.class,
+                AccessEvaluationUseCase.class.getMethod("evaluate", AccessEvaluationQuery.class).getReturnType());
+        assertTrue(AccessEvaluationUseCase.class.getMethod("evaluate", AccessEvaluationQuery.class)
+                .getGenericReturnType().getTypeName().contains("AccessDecision"));
+        assertEquals(java.util.concurrent.CompletionStage.class,
+                TrafficEvaluationUseCase.class.getMethod("evaluate", TrafficEvaluationQuery.class).getReturnType());
+        assertTrue(TrafficEvaluationUseCase.class.getMethod("evaluate", TrafficEvaluationQuery.class)
+                .getGenericReturnType().getTypeName().contains("TrafficDecision"));
+        assertEquals(CanarySelectionResult.class,
+                CanarySelectionUseCase.class.getMethod("select", CanarySelectionQuery.class).getReturnType());
+        assertEquals(java.util.concurrent.CompletionStage.class,
+                AuditRecordingUseCase.class.getMethod("record", RecordAuditEventCommand.class).getReturnType());
+        assertTrue(AuditRecordingUseCase.class.getMethod("record", RecordAuditEventCommand.class)
+                .getGenericReturnType().getTypeName().contains("AuditRecordingResult"));
     }
 
     private static RoutePolicyBundle bundle() {

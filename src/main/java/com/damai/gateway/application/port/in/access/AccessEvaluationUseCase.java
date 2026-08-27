@@ -1,13 +1,13 @@
-package com.damai.gateway.application.service;
+package com.damai.gateway.application.port.in.access;
 
 import com.damai.gateway.domain.access.AccessDecision;
 
 import java.util.concurrent.CompletionStage;
 
 /**
- * 访问认证与授权组合边界；服务输出领域决策，不直接暴露 WebFlux 或认证框架对象。
+ * 访问认证与授权组合用例；输出领域决策，不直接暴露 WebFlux 或认证框架对象。
  */
-public interface AccessEvaluationService {
+public interface AccessEvaluationUseCase {
 
     /**
      * 异步完成一次访问判断。

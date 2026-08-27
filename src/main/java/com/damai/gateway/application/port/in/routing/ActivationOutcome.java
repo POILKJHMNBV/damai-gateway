@@ -1,4 +1,4 @@
-package com.damai.gateway.application.service;
+package com.damai.gateway.application.port.in.routing;
 
 /** 路由策略激活操作的稳定结果分类。 */
 public enum ActivationOutcome {

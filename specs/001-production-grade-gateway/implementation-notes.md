@@ -92,7 +92,7 @@ This section supersedes the earlier incomplete audit for the current working tre
 - `ArchitectureRulesTest`：6 个架构测试通过，确认 domain 只依赖 Java/domain 且不依赖 HTTP、Spring、Reactor、Gateway、Redis、Kafka、Nacos 或 WebClient 类型。
 - `mvn -B -ntp clean verify`：通过；13 个测试无失败/错误，Java 17 `--release` 编译、Spotless、SpotBugs（0 bugs）均通过。
 
-## 2026-08-27 — T017–T018 application ports and service contracts
+## 2026-08-27 — T017–T018 application ports and inbound use-case contracts
 
 ### Scope
 
@@ -104,13 +104,25 @@ This section supersedes the earlier incomplete audit for the current working tre
 - 异步边界统一采用 JDK `CompletionStage`；不存在 Spring、Reactor、WebFlux、Gateway、Redis、Kafka、Nacos、WebClient 或 infrastructure 类型。
 - 查询结果使用 `Optional` 表达“没有可用值”，策略和决策沿用 T011–T016 的不可变领域类型。`SecretMaterial` 只在端口边界以复制字节值对象传递，构造、读取和文本表示均避免泄露内容。
 
-### T018 service boundaries
+### T018 inbound use-case boundaries
 
-- 路由部分由 `RoutePolicyValidationService` 和 `RoutePolicyActivationService` 分离校验与激活，并使用 `ValidateRoutePolicyCommand`、`ActivateRoutePolicyCommand`、`ValidationResult`、`PolicyViolation`、`RoutePolicyActivationResult` 和 `IdempotencyKey` 表达输入输出。
-- 访问、流量、灰度、审计分别使用独立 query/command、result 和 service interface；不引入一个无业务语义的通用 Manager 或空实现。
+- 路由部分由 `RoutePolicyValidationUseCase` 和 `RoutePolicyActivationUseCase` 分离校验与激活，并使用 `ValidateRoutePolicyCommand`、`ActivateRoutePolicyCommand`、`ValidationResult`、`PolicyViolation`、`RoutePolicyActivationResult` 和 `IdempotencyKey` 表达输入输出。
+- 访问、流量、灰度、审计分别使用 `AccessEvaluationUseCase`、`TrafficEvaluationUseCase`、`CanarySelectionUseCase`、`AuditRecordingUseCase`；六个入站用例接口全部位于 `application.port.in` 对应业务能力包。
+- 19 个 command/query/result/枚举/用例值对象按业务能力位于 `application.port.in.routing`、`access`、`traffic`、`release`、`audit`；`application.service` 仅保留 `package-info.java`，未引入 ServiceImpl、Manager 或固定值空实现。
+- T017 的 8 个出站端口继续位于 `application.port.out`，入站 Command、Query、Result 未混入出站端口。
 - 输入输出 record 在构造时拒绝空引用、空文本、无效幂等标识和 `valid`/违规列表不一致的结果；集合使用不可变副本，幂等标识和敏感材料的文本输出脱敏。
 
 ### Test evidence
 
-- `ApplicationContractsTest`：4 个单元测试覆盖敏感字节防御复制与脱敏、校验结果一致性、幂等标识边界、查询/命令非空约束和审计命令。
+- `ApplicationContractsTest`：覆盖敏感字节防御复制与脱敏、校验结果一致性、幂等标识边界、查询/命令非空约束、审计命令，以及六个入站用例接口的能力包归属和方法签名。
 - `mvn -B -ntp clean verify`：通过；17 个测试无失败/错误，Java 17 `--release` 编译、Spotless、SpotBugs（0 bugs）均通过。
+
+## 2026-08-27 — T018 inbound package-boundary correction
+
+本次只收口 T018 的应用层包边界，保留既有 T017/T018 工作；未实施 T019、T020、T021 或 T022。
+
+- 入站契约已从 `application.service` 移至 `application.port.in.routing`、`access`、`traffic`、`release`、`audit`；原有方法签名和契约校验行为保持不变。
+- 六个入站用例接口为 `RoutePolicyValidationUseCase`、`RoutePolicyActivationUseCase`、`AccessEvaluationUseCase`、`TrafficEvaluationUseCase`、`CanarySelectionUseCase`、`AuditRecordingUseCase`，不再使用 `*Service` 命名。
+- `application.service` 仅保留 `package-info.java`；没有创建 ServiceImpl、Manager 或固定值空实现。T017 的八个出站端口继续位于 `application.port.out`。
+- `ApplicationContractsTest` 增加能力包归属和方法签名断言；当前共 5 个应用契约测试。
+- `mvn -B -ntp clean verify`：通过；18 个测试无失败/错误，Java 17 `--release` 编译、Spotless、SpotBugs（0 bugs）均通过。

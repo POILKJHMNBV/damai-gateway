@@ -1,4 +1,4 @@
-package com.damai.gateway.application.service;
+package com.damai.gateway.application.port.in.audit;
 
 import com.damai.gateway.domain.audit.GatewayAuditEvent;
 
@@ -9,7 +9,7 @@ import com.damai.gateway.domain.audit.GatewayAuditEvent;
  */
 public record RecordAuditEventCommand(GatewayAuditEvent event) {
 
-    /** 拒绝空审计事件，保证发布服务不会产生空消息。 */
+    /** 拒绝空审计事件，保证发布用例不会产生空消息。 */
     public RecordAuditEventCommand {
         if (event == null) {
             throw new IllegalArgumentException("event must not be null");

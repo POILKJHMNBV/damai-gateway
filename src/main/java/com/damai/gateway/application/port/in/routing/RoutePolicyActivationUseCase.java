@@ -1,11 +1,11 @@
-package com.damai.gateway.application.service;
+package com.damai.gateway.application.port.in.routing;
 
 import java.util.concurrent.CompletionStage;
 
 /**
- * 路由策略激活服务边界；实际实现负责组合校验与快照端口，但本任务不提供实现类。
+ * 路由策略激活入站用例；组合校验与运行时快照端口，但不暴露适配器类型。
  */
-public interface RoutePolicyActivationService {
+public interface RoutePolicyActivationUseCase {
 
     /**
      * 异步执行一次幂等激活请求。

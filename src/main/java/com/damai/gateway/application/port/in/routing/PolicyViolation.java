@@ -1,4 +1,4 @@
-package com.damai.gateway.application.service;
+package com.damai.gateway.application.port.in.routing;
 
 import java.util.Objects;
 

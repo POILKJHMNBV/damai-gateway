@@ -1,4 +1,4 @@
-package com.damai.gateway.application.service;
+package com.damai.gateway.application.port.in.routing;
 
 import com.damai.gateway.domain.routing.RoutePolicyBundle;
 
@@ -9,7 +9,7 @@ import com.damai.gateway.domain.routing.RoutePolicyBundle;
  */
 public record ValidateRoutePolicyCommand(RoutePolicyBundle bundle) {
 
-    /** 拒绝空策略包，保持校验服务边界明确。 */
+    /** 拒绝空策略包，保持校验用例边界明确。 */
     public ValidateRoutePolicyCommand {
         if (bundle == null) {
             throw new IllegalArgumentException("bundle must not be null");

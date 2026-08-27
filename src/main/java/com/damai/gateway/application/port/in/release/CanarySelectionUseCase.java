@@ -1,9 +1,9 @@
-package com.damai.gateway.application.service;
+package com.damai.gateway.application.port.in.release;
 
 /**
- * 灰度目标选择边界；选择逻辑可同步执行，后续适配器只负责将结果写入网关上下文。
+ * 灰度目标选择用例；适配器负责把结果写入网关上下文，选择逻辑保持在应用编排层。
  */
-public interface CanarySelectionService {
+public interface CanarySelectionUseCase {
 
     /**
      * 根据白名单和稳定分桶规则选择发布目标。

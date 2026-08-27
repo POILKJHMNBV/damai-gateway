@@ -70,11 +70,15 @@ src/main/java/com/damai/gateway/
 │   ├── release/
 │   └── audit/
 ├── application/
-│   ├── access/
-│   ├── traffic/
-│   ├── routing/
-│   ├── release/
-│   └── management/
+│   ├── port/
+│   │   ├── in/
+│   │   │   ├── routing/
+│   │   │   ├── access/
+│   │   │   ├── traffic/
+│   │   │   ├── release/
+│   │   │   └── audit/
+│   │   └── out/
+│   └── service/        # 具体应用服务实现预留包
 ├── interfaces/
 │   ├── filter/
 │   ├── handler/

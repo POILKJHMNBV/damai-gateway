@@ -13,12 +13,30 @@ bootstrap wires framework components and adapters
 ```
 
 - `domain`: pure Java policy and decision models. It cannot depend on Spring, Reactor, Gateway, Redis, Kafka, Nacos or HTTP APIs.
-- `application`: use cases and ports. It may depend on domain but cannot depend on infrastructure implementations.
+- `application.port.in.<capability>`: inbound use-case interfaces and their command/query/result/value-object contracts. Current capabilities are `routing`, `access`, `traffic`, `release` and `audit`; six inbound use-case interfaces are defined across them.
+- `application.port.out`: the eight T017 outbound ports and their pure-Java boundary value objects. Commands, queries and results must not be placed here.
+- `application.service`: reserved for concrete application-service implementations; T018 leaves only `package-info.java` and creates no `ServiceImpl`, `Manager` or fixed-value stub.
+- `application`: may depend on domain but cannot depend on infrastructure implementations.
 - `interfaces`: future inbound WebFlux, Gateway and management adapters.
 - `infrastructure`: future outbound Nacos, Redis, Kafka, HTTP, security and observability adapters.
 - `bootstrap`: application startup and dependency assembly only.
 
 ArchUnit checks enforce the currently applicable dependency and blocking-API rules.
+
+The application contract layout is:
+
+```text
+application/
+├── port/
+│   ├── in/
+│   │   ├── routing/
+│   │   ├── access/
+│   │   ├── traffic/
+│   │   ├── release/
+│   │   └── audit/
+│   └── out/
+└── service/
+```
 
 ## Control plane and data plane
 

@@ -1,13 +1,13 @@
-package com.damai.gateway.application.service;
+package com.damai.gateway.application.port.in.traffic;
 
 import com.damai.gateway.domain.traffic.TrafficDecision;
 
 import java.util.concurrent.CompletionStage;
 
 /**
- * 流量治理组合边界；负责协调限流与并发隔离结果，但不实现具体 Redis 或 Reactor 适配器。
+ * 流量治理组合用例；协调限流与并发隔离结果，不实现具体 Redis 或 Reactor 适配器。
  */
-public interface TrafficEvaluationService {
+public interface TrafficEvaluationUseCase {
 
     /**
      * 异步评估一次流量请求。

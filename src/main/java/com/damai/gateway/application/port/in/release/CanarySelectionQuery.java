@@ -1,4 +1,4 @@
-package com.damai.gateway.application.service;
+package com.damai.gateway.application.port.in.release;
 
 import com.damai.gateway.domain.release.CanaryPolicy;
 import com.damai.gateway.domain.traffic.TrafficIdentity;
