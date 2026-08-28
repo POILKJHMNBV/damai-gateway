@@ -12,7 +12,7 @@ import java.util.Set;
  * @param uri 下游目标，只允许 {@code lb://} 或 {@code https://}
  * @param order 路由匹配顺序，数值越小优先级越高
  * @param paths 至少一个以斜杠开头的路径模式
- * @param methods 允许的 HTTP 方法集合，空集合表示不按方法限制
+     * @param methods 允许的 HTTP 方法集合，空集合表示所有安全方法；CONNECT/TRACE 默认拒绝
  * @param stripPrefix 转发前移除的路径段数量
  * @param securityPolicyRef 必需安全策略引用
  * @param trafficPolicyRef 可选流量策略引用
@@ -56,18 +56,15 @@ public record GatewayRoutePolicy(
             throw new IllegalArgumentException("paths must contain at least one absolute path pattern");
         }
         methods = DomainValidation.immutableSet("methods", methods);
+        // CONNECT/TRACE 没有经规格批准的内部使用场景，默认拒绝以免意外开放隧道或诊断能力。
+        if (methods.stream().anyMatch(method -> method == HttpMethod.CONNECT || method == HttpMethod.TRACE)) {
+            throw new IllegalArgumentException("CONNECT and TRACE are not allowed by default");
+        }
         stripPrefix = DomainValidation.nonNegative("stripPrefix", stripPrefix);
         securityPolicyRef = DomainValidation.requiredText("securityPolicyRef", securityPolicyRef);
         resiliencePolicyRef = DomainValidation.requiredText("resiliencePolicyRef", resiliencePolicyRef);
         if (protocolPolicy == null || legacyCompatibility == null) {
             throw new IllegalArgumentException("protocol and legacy policies are required");
-        }
-        // 旧加密需要聚合完整响应体，会破坏流式和 WebSocket 的背压/帧语义。
-        if (protocolPolicy.streaming() && legacyCompatibility.legacyEncryption()) {
-            throw new IllegalArgumentException("streaming routes cannot enable legacy response encryption");
-        }
-        if (protocolPolicy.websocket() && legacyCompatibility.legacyEncryption()) {
-            throw new IllegalArgumentException("websocket routes cannot enable legacy response encryption");
         }
         trafficPolicyRef = DomainValidation.optionalText("trafficPolicyRef", trafficPolicyRef);
         canaryPolicyRef = DomainValidation.optionalText("canaryPolicyRef", canaryPolicyRef);

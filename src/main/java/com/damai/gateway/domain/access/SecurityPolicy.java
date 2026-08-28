@@ -30,7 +30,7 @@ public record SecurityPolicy(
         boolean internalRoute,
         SecurityFailureMode failureMode) {
 
-    /** 创建完整安全策略并防御复制所有权限集合。 */
+    /** 创建完整安全策略并防御复制所有权限集合；认证模式没有隐式默认值。 */
     public SecurityPolicy {
         if (authenticationMode == null || signatureMode == null || requestEncryptionMode == null
                 || responseEncryptionMode == null || failureMode == null) {
@@ -39,12 +39,6 @@ public record SecurityPolicy(
         requiredScopes = copyTextSet("requiredScopes", requiredScopes);
         requiredRoles = copyTextSet("requiredRoles", requiredRoles);
         allowedChannels = copyTextSet("allowedChannels", allowedChannels);
-    }
-
-    /** 创建默认公开但仍保持失败拒绝、无签名和无加密的安全策略。 */
-    public SecurityPolicy() {
-        this(AuthenticationMode.PUBLIC, Set.of(), Set.of(), Set.of(), SignatureMode.NONE, false,
-                EncryptionMode.NONE, EncryptionMode.NONE, false, SecurityFailureMode.DENY);
     }
 
     /** 复制并规范化策略文本集合，拒绝空白权限或渠道值。 */

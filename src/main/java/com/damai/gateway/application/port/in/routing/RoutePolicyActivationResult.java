@@ -1,5 +1,6 @@
 package com.damai.gateway.application.port.in.routing;
 
+import com.damai.gateway.domain.DomainValidation;
 import java.time.Instant;
 import java.util.Objects;
 
@@ -19,7 +20,7 @@ public record RoutePolicyActivationResult(
         if (outcome == null || completedAt == null) {
             throw new IllegalArgumentException("outcome and completedAt must not be null");
         }
-        version = required("version", version);
+        version = DomainValidation.policyVersion(version);
         decisionCode = required("decisionCode", decisionCode);
     }
 

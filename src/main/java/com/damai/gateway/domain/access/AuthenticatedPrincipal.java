@@ -47,12 +47,14 @@ public record AuthenticatedPrincipal(
         }
     }
 
-    /** 输出身份诊断摘要，并固定遮盖 Token 标识。 */
+    /** 输出不含主体、用户、租户、角色或 Scope 的诊断摘要，避免日志形成身份画像。 */
     @Override
     public String toString() {
-        return "AuthenticatedPrincipal[subject=" + subject + ", userId=" + userId + ", channelId=" + channelId
-                + ", tenantId=" + tenantId + ", roles=" + roles + ", scopes=" + scopes
-                + ", authenticationMethod=" + authenticationMethod + ", tokenId=[REDACTED], expiresAt=" + expiresAt + "]";
+        return "AuthenticatedPrincipal[authenticated=true, authenticationMethod=" + authenticationMethod
+                + ", hasUserId=" + (userId != null) + ", hasChannelId=" + (channelId != null)
+                + ", hasTenantId=" + (tenantId != null) + ", roleCount=" + roles.size()
+                + ", scopeCount=" + scopes.size() + ", hasTokenId=" + (tokenId != null)
+                + ", expiresAt=" + expiresAt + "]";
     }
 
     /** 复制并规范化权限文本集合，阻止空白权限值进入授权判断。 */

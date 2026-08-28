@@ -13,6 +13,8 @@ public final class DomainValidation {
 
     /** 领域层接受的 HTTP 方法格式，仅允许大写英文字母。 */
     private static final Pattern HTTP_METHOD = Pattern.compile("[A-Z]+");
+    /** Bundle 校验和必须是小写十六进制 SHA-256 文本。 */
+    private static final Pattern SHA256_CHECKSUM = Pattern.compile("^[a-f0-9]{64}$");
     /** 命中后必须遮盖属性值的敏感键片段，比较时不区分大小写。 */
     private static final Set<String> SENSITIVE_KEY_PARTS = Set.of(
             "authorization", "body", "cookie", "key", "nonce", "password", "secret", "signature", "token");
@@ -38,6 +40,26 @@ public final class DomainValidation {
             throw new IllegalArgumentException(field + " must not be blank when present");
         }
         return trimmed;
+    }
+
+    /** 校验策略版本格式，避免不同来源采用无法排序的自由文本。 */
+    public static String policyVersion(String value) {
+        return SemVer.parse(value).value();
+    }
+
+    /** 按 SemVer 2.0.0 precedence 比较两个策略版本。 */
+    public static int comparePolicyVersions(String left, String right) {
+        return SemVer.parse(left).compareTo(SemVer.parse(right));
+    }
+
+    /** 校验规范化策略载荷的 SHA-256 小写十六进制校验和。 */
+    public static String sha256Checksum(String value) {
+        Objects.requireNonNull(value, "checksum must not be null");
+        // 校验和本身就是传输契约，不能修剪或大小写归一化后再接受伪造输入。
+        if (value.isBlank() || !value.equals(value.trim()) || !SHA256_CHECKSUM.matcher(value).matches()) {
+            throw new IllegalArgumentException("checksum must be a 64-character SHA-256 hex value");
+        }
+        return value;
     }
 
     /** 将 HTTP 方法规范化为大写并拒绝非字母字符。 */

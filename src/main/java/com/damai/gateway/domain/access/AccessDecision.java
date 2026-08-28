@@ -68,10 +68,11 @@ public record AccessDecision(
         return Map.copyOf(auditAttributes);
     }
 
-    /** 输出安全摘要，仅展示审计属性键集合。 */
+    /** 输出不含决策码、身份或权限属性的诊断摘要，避免拒绝原因形成权限画像。 */
     @Override
     public String toString() {
-        return "AccessDecision[allowed=" + allowed + ", decisionCode=" + decisionCode + ", httpStatus=" + httpStatus
-                + ", principal=" + principal + ", auditAttributeKeys=" + auditAttributes.keySet() + "]";
+        return "AccessDecision[allowed=" + allowed + ", httpStatus=" + httpStatus
+                + ", principalPresent=" + (principal != null) + ", auditAttributeCount="
+                + auditAttributes.size() + "]";
     }
 }

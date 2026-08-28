@@ -12,7 +12,9 @@ import com.damai.gateway.application.port.in.release.CanarySelectionUseCase;
 import com.damai.gateway.application.port.in.routing.ActivateRoutePolicyCommand;
 import com.damai.gateway.application.port.in.routing.ActivationOutcome;
 import com.damai.gateway.application.port.in.routing.IdempotencyKey;
+import com.damai.gateway.application.port.in.routing.PolicyActivationMode;
 import com.damai.gateway.application.port.in.routing.PolicyViolation;
+import com.damai.gateway.application.port.in.routing.RoutePolicyCandidate;
 import com.damai.gateway.application.port.in.routing.RoutePolicyActivationResult;
 import com.damai.gateway.application.port.in.routing.RoutePolicyActivationUseCase;
 import com.damai.gateway.application.port.in.routing.RoutePolicyValidationUseCase;
@@ -59,6 +61,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
@@ -72,6 +75,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ApplicationContractsTest {
 
     private static final Instant NOW = Instant.parse("2026-08-27T00:00:00Z");
+    private static final String CHECKSUM = "a".repeat(64);
 
     @Test
     void secretMaterialCopiesBytesAndRedactsText() {
@@ -83,32 +87,61 @@ class ApplicationContractsTest {
 
         assertArrayEquals(new byte[] {1, 2, 3}, material.copy());
         assertFalse(material.toString().contains("1, 2, 3"));
+        assertFalse(material.isDestroyed());
+        material.close();
+        material.destroy();
+        assertTrue(material.isDestroyed());
+        assertThrows(IllegalStateException.class, material::copy);
         assertThrows(IllegalArgumentException.class, () -> new SecretMaterial(new byte[0]));
+    }
+
+    @Test
+    void rawPolicyCandidateIsBoundedAndRedactedBeforeSchemaValidation() {
+        RoutePolicyCandidate candidate = new RoutePolicyCandidate("{\"secret\":\"never-log\"}");
+        assertEquals("{\"secret\":\"never-log\"}", candidate.json());
+        assertFalse(candidate.toString().contains("never-log"));
+        assertThrows(IllegalArgumentException.class,
+                () -> new RoutePolicyCandidate("x".repeat(RoutePolicyCandidate.MAX_UTF8_BYTES + 1)));
+        assertThrows(IllegalArgumentException.class, () -> new RoutePolicyCandidate(" "));
     }
 
     @Test
     void validationResultAndActivationCommandEnforceInvariants() {
         PolicyViolation violation = new PolicyViolation("MISSING_REF", "routes[0]", "reference is missing");
-        ValidationResult invalid = new ValidationResult(false, "v1", "sha256", List.of(violation));
+        ValidationResult invalid = new ValidationResult(false, Optional.of("1.0.0"), Optional.of(CHECKSUM), List.of(violation));
         assertEquals(1, invalid.violations().size());
         assertThrows(UnsupportedOperationException.class, () -> invalid.violations().add(violation));
-        assertThrows(IllegalArgumentException.class, () -> new ValidationResult(true, " ", "sha256", List.of()));
-        assertThrows(NullPointerException.class, () -> new ValidationResult(true, null, "sha256", List.of()));
-        assertThrows(IllegalArgumentException.class, () -> new ValidationResult(true, "v1", " ", List.of()));
-        assertThrows(IllegalArgumentException.class, () -> new ValidationResult(true, "v1", "sha256", List.of(violation)));
+        assertThrows(IllegalArgumentException.class, () -> new ValidationResult(true, Optional.of(" "), Optional.of(CHECKSUM), List.of()));
+        assertThrows(NullPointerException.class, () -> new ValidationResult(true, null, Optional.of(CHECKSUM), List.of()));
+        assertThrows(IllegalArgumentException.class, () -> new ValidationResult(true, Optional.of("1.0.0"), Optional.of(" "), List.of()));
+        assertThrows(IllegalArgumentException.class, () -> new ValidationResult(true, Optional.of("1.0.0"), Optional.of(CHECKSUM), List.of(violation)));
         assertThrows(IllegalArgumentException.class, () -> new IdempotencyKey("short"));
 
         ActivateRoutePolicyCommand command = new ActivateRoutePolicyCommand(bundle(), "idempotency-1");
-        assertEquals("v1", command.bundle().version());
+        assertEquals("1.0.0", command.bundle().version());
+        assertEquals(PolicyActivationMode.PUBLISH, command.mode());
+        assertEquals(null, command.targetVersion());
+        assertEquals(null, command.targetChecksum());
         assertFalse(command.idempotencyKey().toString().contains("idempotency-1"));
         assertThrows(IllegalArgumentException.class, () -> new ActivateRoutePolicyCommand(bundle(), (String) null));
+        ActivateRoutePolicyCommand rollback = ActivateRoutePolicyCommand.rollback("1.0.0", CHECKSUM, "rollback-1");
+        assertEquals(PolicyActivationMode.ROLLBACK, rollback.mode());
+        assertEquals("1.0.0", rollback.targetVersion());
+        assertEquals(CHECKSUM, rollback.targetChecksum());
+        assertEquals(null, rollback.bundle());
+        assertThrows(IllegalArgumentException.class, () -> new ActivateRoutePolicyCommand(
+                PolicyActivationMode.ROLLBACK, bundle(), "1.0.0", CHECKSUM, new IdempotencyKey("rollback-1")));
+        assertThrows(IllegalArgumentException.class, () -> ActivateRoutePolicyCommand.rollback(
+                "1.0.0", "A".repeat(64), "rollback-1"));
     }
 
     @Test
     void commandsQueriesAndResultsRejectMissingRequiredValues() {
-        assertThrows(IllegalArgumentException.class, () -> new ValidateRoutePolicyCommand(null));
+        assertThrows(IllegalArgumentException.class, () -> new ValidateRoutePolicyCommand((RoutePolicyCandidate) null));
         assertThrows(IllegalArgumentException.class, () -> new ActivateRoutePolicyCommand(null, new IdempotencyKey("valid-key")));
         assertThrows(IllegalArgumentException.class, () -> new ActivateRoutePolicyCommand(bundle(), (IdempotencyKey) null));
+        assertThrows(IllegalArgumentException.class, () -> new ValidationResult(
+                true, Optional.empty(), Optional.empty(), List.of()));
 
         TrafficIdentity identity = new TrafficIdentity("route", "channel", "subject", "device", "192.0.2.1", null);
         CanaryPolicy policy = new CanaryPolicy("canary", true, 5000, Set.of(), Set.of(), Set.of(),
@@ -119,7 +152,7 @@ class ApplicationContractsTest {
 
         assertEquals(identity, query.identity());
         assertTrue(result.canary());
-        assertThrows(IllegalArgumentException.class, () -> new AccessEvaluationQuery(null, new SecurityPolicy()));
+        assertThrows(IllegalArgumentException.class, () -> new AccessEvaluationQuery(null, publicSecurityPolicy()));
         assertThrows(IllegalArgumentException.class, () -> new AccessEvaluationQuery(accessRequest(), null));
         assertThrows(IllegalArgumentException.class, () -> new TrafficEvaluationQuery(null, trafficPolicy()));
         assertThrows(IllegalArgumentException.class, () -> new TrafficEvaluationQuery(identity, null));
@@ -133,7 +166,7 @@ class ApplicationContractsTest {
         assertThrows(IllegalArgumentException.class, () -> new RoutePolicyActivationResult(
                 ActivationOutcome.ACTIVATED, " ", "ACTIVATED", NOW));
         assertThrows(NullPointerException.class, () -> new RoutePolicyActivationResult(
-                ActivationOutcome.ACTIVATED, "v1", null, NOW));
+                ActivationOutcome.ACTIVATED, "1.0.0", null, NOW));
         assertThrows(IllegalArgumentException.class, () -> new AuditRecordingResult(true, " "));
         assertThrows(NullPointerException.class, () -> new AuditRecordingResult(true, null));
     }
@@ -155,34 +188,44 @@ class ApplicationContractsTest {
     void validationResultMatchesViolationsAndKeepsCollectionImmutable() {
         List<PolicyViolation> violations = new ArrayList<>(List.of(
                 new PolicyViolation("MISSING_REF", "routes[0]", "reference is missing")));
-        ValidationResult invalid = new ValidationResult(false, "v1", "sha256", violations);
+        ValidationResult invalid = new ValidationResult(false, Optional.of("1.0.0"), Optional.of(CHECKSUM), violations);
         violations.clear();
 
         assertEquals(1, invalid.violations().size());
         assertThrows(UnsupportedOperationException.class, () -> invalid.violations().clear());
-        assertDoesNotThrow(() -> new ValidationResult(true, "v1", "sha256", List.of()));
-        assertThrows(IllegalArgumentException.class, () -> new ValidationResult(false, "v1", "sha256", List.of()));
-        assertThrows(IllegalArgumentException.class, () -> new ValidationResult(true, "v1", "sha256", List.of(
+        assertThrows(IllegalArgumentException.class,
+                () -> new ValidationResult(true, Optional.empty(), Optional.empty(), List.of()));
+        assertThrows(IllegalArgumentException.class, () -> new ValidationResult(false, Optional.of("1.0.0"), Optional.of(CHECKSUM), List.of()));
+        assertThrows(IllegalArgumentException.class, () -> new ValidationResult(true, Optional.of("1.0.0"), Optional.of(CHECKSUM), List.of(
                 new PolicyViolation("MISSING_REF", "routes[0]", "reference is missing"))));
-        assertThrows(NullPointerException.class, () -> new ValidationResult(false, "v1", "sha256", null));
-        assertThrows(IllegalArgumentException.class, () -> new ValidationResult(false, "v1", "sha256",
+        assertThrows(NullPointerException.class, () -> new ValidationResult(false, Optional.of("1.0.0"), Optional.of(CHECKSUM), null));
+        assertThrows(IllegalArgumentException.class, () -> new ValidationResult(false, Optional.of("1.0.0"), Optional.of(CHECKSUM),
                 java.util.Collections.singletonList(null)));
+
+        ValidationResult ordered = new ValidationResult(false, Optional.empty(), Optional.empty(), List.of(
+                new PolicyViolation("Z", "routes[1]", "later"),
+                new PolicyViolation("B", "routes[0]", "second"),
+                new PolicyViolation("A", "routes[0]", "first")));
+        assertEquals(List.of("first", "second", "later"),
+                ordered.violations().stream().map(PolicyViolation::message).toList());
     }
 
     @Test
     void activationResultCoversEveryOutcomeWithoutWeakeningBoundaryValidation() {
         for (ActivationOutcome outcome : ActivationOutcome.values()) {
-            assertDoesNotThrow(() -> new RoutePolicyActivationResult(outcome, "v1", outcome.name(), NOW));
+            assertDoesNotThrow(() -> new RoutePolicyActivationResult(outcome, "1.0.0", outcome.name(), NOW));
         }
 
         RoutePolicyActivationResult result = new RoutePolicyActivationResult(
-                ActivationOutcome.ACTIVATED, " v1 ", " ACTIVATED ", NOW);
-        assertEquals("v1", result.version());
+                ActivationOutcome.ACTIVATED, "1.0.0", " ACTIVATED ", NOW);
+        assertEquals("1.0.0", result.version());
         assertEquals("ACTIVATED", result.decisionCode());
         assertThrows(IllegalArgumentException.class, () -> new RoutePolicyActivationResult(
-                null, "v1", "ACTIVATED", NOW));
+                ActivationOutcome.ACTIVATED, " 1.0.0 ", "ACTIVATED", NOW));
         assertThrows(IllegalArgumentException.class, () -> new RoutePolicyActivationResult(
-                ActivationOutcome.ACTIVATED, "v1", "ACTIVATED", null));
+                null, "1.0.0", "ACTIVATED", NOW));
+        assertThrows(IllegalArgumentException.class, () -> new RoutePolicyActivationResult(
+                ActivationOutcome.ACTIVATED, "1.0.0", "ACTIVATED", null));
     }
 
     @Test
@@ -200,7 +243,7 @@ class ApplicationContractsTest {
     void inboundUseCasesExposeTypedAccessTrafficCanaryAndAuditContracts() {
         // 仅用编译期接口赋值验证契约函数签名，不构造任何生产 Service 或基础设施适配器。
         RoutePolicyValidationUseCase validation = command ->
-                new ValidationResult(true, command.bundle().version(), command.bundle().checksum(), List.of());
+                new ValidationResult(true, Optional.of("1.0.0"), Optional.of(CHECKSUM), List.of());
         RoutePolicyActivationUseCase activation = command -> CompletableFuture.completedFuture(
                 new RoutePolicyActivationResult(ActivationOutcome.ACTIVATED, command.bundle().version(), "ACTIVATED", NOW));
         AccessEvaluationUseCase access = query -> CompletableFuture.completedFuture(
@@ -213,11 +256,11 @@ class ApplicationContractsTest {
                 CompletableFuture.completedFuture(new AuditRecordingResult(true, "ACCEPTED"));
 
         RoutePolicyBundle routeBundle = bundle();
-        assertTrue(validation.validate(new ValidateRoutePolicyCommand(routeBundle)).valid());
+        assertTrue(validation.validate(new ValidateRoutePolicyCommand(new RoutePolicyCandidate("{}"))).valid());
         assertEquals(ActivationOutcome.ACTIVATED, activation.activate(
                 new ActivateRoutePolicyCommand(routeBundle, "activation-key")).toCompletableFuture()
                 .getNow(null).outcome());
-        assertEquals("ALLOW", access.evaluate(new AccessEvaluationQuery(accessRequest(), new SecurityPolicy()))
+        assertEquals("ALLOW", access.evaluate(new AccessEvaluationQuery(accessRequest(), publicSecurityPolicy()))
                 .toCompletableFuture().getNow(null).decisionCode());
         assertEquals("ALLOWED", traffic.evaluate(new TrafficEvaluationQuery(
                 new TrafficIdentity("route", null, null, null, null, null), trafficPolicy()))
@@ -235,7 +278,7 @@ class ApplicationContractsTest {
                 new CircuitBreakerPolicy(10, 5000, Duration.ofMillis(100), Duration.ofSeconds(1)),
                 new RetryPolicy(1, Set.of(HttpMethod.GET), Set.of(502), Set.of(), Duration.ZERO, Duration.ZERO,
                         Duration.ofSeconds(1)), FallbackMode.NONE, null);
-        return new RoutePolicyBundle("v1", NOW, "sha256", List.of(route), Map.of("public", new SecurityPolicy()),
+        return new RoutePolicyBundle("1.0.0", NOW, CHECKSUM, List.of(route), Map.of("public", publicSecurityPolicy()),
                 Map.of(), Map.of("default", resilience), Map.of(), new GatewayDefaults());
     }
 
@@ -251,6 +294,14 @@ class ApplicationContractsTest {
     private static AuthenticatedPrincipal principal() {
         return new AuthenticatedPrincipal("subject", "user", null, null, Set.of(), Set.of(),
                 AuthenticationMode.JWT, "token-id", NOW.plus(Duration.ofHours(1)));
+    }
+
+    private static SecurityPolicy publicSecurityPolicy() {
+        return new SecurityPolicy(AuthenticationMode.PUBLIC, Set.of(), Set.of(), Set.of(),
+                com.damai.gateway.domain.access.SignatureMode.NONE, false,
+                com.damai.gateway.domain.access.EncryptionMode.NONE,
+                com.damai.gateway.domain.access.EncryptionMode.NONE, false,
+                com.damai.gateway.domain.access.SecurityFailureMode.DENY);
     }
 
     private static TrafficPolicy trafficPolicy() {

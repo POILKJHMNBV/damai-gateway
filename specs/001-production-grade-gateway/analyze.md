@@ -1,13 +1,13 @@
 # Cross-Artifact Consistency Analysis
 
-**Analyzed**: 2026-08-26
+**Analyzed**: 2026-08-28
 **Artifacts**: spec.md, clarify.md, plan.md, research.md, data-model.md, tasks.md, contracts/*  
-**Result**: **GO — core development ready; release-admission work explicitly deferred**
+**Result**: **GO for Phase 2 contract closure — T022 and later are not implemented**
 
 ## 1. Executive summary
 
-- Critical inconsistencies: **0**
-- High-severity gaps: **0**
+- Critical inconsistencies in the closed Phase 2 contract: **0**
+- High-severity implementation gaps outside this slice: **1** (T022+ runtime/schema implementation deferred)
 - Medium risks with explicit mitigation: **5**
 - Functional requirements covered by tasks: **46 / 46**
 - Non-functional requirements covered by tasks/evidence gates: **8 / 8**
@@ -27,7 +27,7 @@
 
 - Spec requires DDD-lite and framework-free domain.
 - Plan defines dependency direction and package layout.
-- Tasks T011–T021 create models/ports and ArchUnit enforcement.
+- Tasks T011–T021 create models/ports, raw-candidate validation boundaries and ArchUnit enforcement.
 - **Status: PASS**
 
 ### 2.3 Reactive correctness
@@ -50,12 +50,32 @@
 - Old protocols are explicit adapters rather than default behavior.
 - **Status: PASS**
 
-### 2.6 Failure behavior consistency
+### 2.6 Phase 2 remediation consistency
+
+- `SecurityPolicy` has no no-argument constructor; every authentication mode is explicit.
+- `AuthenticatedPrincipal` and `AccessDecision` diagnostics omit identity and permission data.
+- `RoutePolicyBundle`, `route-policy.schema.json` and `LegacyCompatibility` now share one field contract; encryption comes only from SecurityPolicy request/response modes.
+- `RoutePolicyCandidate` reaches validation before domain construction; `ValidationResult` preserves all violations in deterministic path/code/message order.
+- `SecretMaterial` has explicit idempotent zeroing through `destroy()`/`close()` and rejects reads after destruction.
+- checksum canonicalization, SemVer comparison, explicit rollback and the non-decreasing historical version watermark are documented consistently.
+- **Status: PASS**
+
+### 2.7 Failure behavior consistency
 
 - Clarify selects explicit failure modes.
 - Data model includes `BackendFailureMode`.
 - Tasks T075, T082, T128 implement and validate all modes.
 - **Status: PASS**
+
+### 2.8 Phase boundary
+
+- T011, T017, T018 and T021 are contract/model/test closure work only; no schema validator,
+  raw JSON mapper, JCS calculator, runtime activator, Nacos/file adapter or persistence
+  adapter was implemented.
+- T022–T029 remain the next implementation work and must consume the finalized contracts:
+  raw JSON→domain mapping, JCS/checksum, SemVer admission, watermark, exact rollback
+  lookup/revalidation and bounded history retention.
+- **Status: INTENTIONALLY DEFERRED**
 
 ## 3. Requirement-to-task traceability
 
@@ -110,6 +130,15 @@
 **Mitigation**: route-explicit mode, separate adapters, metrics, deprecation runbook and no fallback bypass.  
 **Residual**: Controlled.
 
+### RISK-06: Runtime admission is not implemented yet
+
+**Risk**: The finalized port and activation shape do not by themselves provide atomic
+  runtime switching, persistence, schema validation or rollback recovery.
+**Mitigation**: T022–T029 explicitly allocate mapper, JCS/checksum, SemVer watermark,
+  exact version+checksum lookup, revalidation and bounded retention tests. This slice
+  does not claim those behaviors.
+**Residual**: High until Phase 3 implementation and integration evidence exist.
+
 ## 5. Duplication and ambiguity review
 
 - No duplicate requirement IDs.
@@ -117,6 +146,7 @@
 - `FR-029` circuit breaker and `FR-025` Redis failure policy apply to different dependencies and are not duplicates.
 - `FR-035` standard errors and `FR-036` legacy envelope are reconciled by route compatibility mode.
 - “Production grade” is quantified by NFRs, deployment assets and evidence tasks.
+- Phase 2 JSON/domain mapping has no duplicate legacy encryption switch; protocol cache is named `responseCacheEnabled` in both layers.
 - **Status: PASS**
 
 ## 6. Environment placeholders
@@ -146,4 +176,9 @@ Before writing production code, Codex must verify:
 
 ## 8. Final recommendation
 
-**GO**. Run `$speckit-implement` using explicit task IDs and `implementation-handoff.md`. Routine development skips `[RELEASE]` tasks, but must retain `[DEV-GATE]` reactive, memory and security checks. Legacy compatibility still cannot be certified without sanitized golden vectors. Execute performance, deployment evidence and `$speckit-converge` during explicit release admission.
+**GO for the requested scope**. Phase 2 contract closure is complete for T011, T017, T018
+and T021 (existing T012 remains complete). T022 remains the next unchecked task and was
+intentionally not implemented. Legacy compatibility still cannot be certified without
+sanitized golden vectors; runtime/schema behavior is also unverified until T022–T029.
+Execute later implementation, performance, deployment evidence and `$speckit-converge`
+only in an explicitly authorized follow-up.

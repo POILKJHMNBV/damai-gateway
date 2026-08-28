@@ -13,7 +13,7 @@ import java.util.Set;
  * @param maxResponseTransformBytes 允许响应转换的最大字节数
  * @param allowedRequestContentTypes 允许的请求 Content-Type 集合
  * @param responseTransformContentTypes 允许进行响应转换的 Content-Type 集合
- * @param responseCache 是否允许本地响应缓存
+ * @param responseCacheEnabled 是否允许本地响应缓存
  * @param requestBodyRequired 是否要求存在请求体
  */
 public record ProtocolPolicy(
@@ -23,7 +23,7 @@ public record ProtocolPolicy(
         int maxResponseTransformBytes,
         Set<String> allowedRequestContentTypes,
         Set<String> responseTransformContentTypes,
-        boolean responseCache,
+        boolean responseCacheEnabled,
         boolean requestBodyRequired) {
 
     /** 创建协议策略并拒绝会破坏流式语义的组合。 */
@@ -38,7 +38,7 @@ public record ProtocolPolicy(
             throw new IllegalArgumentException("websocket routes must be streaming");
         }
         // 流式内容没有可安全完整缓存的有界响应体，因此禁止本地响应缓存。
-        if ((streaming || websocket) && responseCache) {
+        if ((streaming || websocket) && responseCacheEnabled) {
             throw new IllegalArgumentException("streaming or websocket routes cannot enable response cache");
         }
     }

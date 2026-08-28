@@ -136,10 +136,27 @@ Filter 顺序必须用常量和架构测试固定：
 
 - 使用 `RoutePolicyBundle` 作为控制面输入，不直接把任意 Nacos 文本映射为在线 RouteDefinition。
 - 校验分为：JSON Schema、字段、引用、路由冲突、危险 URI、协议冲突、安全默认、重试安全和性能限制。
+- 外部 JSON contract 与领域模型一一对应：JSON 的 `*Millis` 映射为领域 `Duration`；`LegacyCompatibility` 只承载 `legacyErrorEnvelope`、`legacyIdentityHeaders`、`forceHttp200Errors`，加密只从 `SecurityPolicy` 的 request/response 两个方向读取。
+- 校验入站端口接收有界原始 JSON 候选，schema/语义校验收集全部违规并按 path/code/message 排序后，才构造 `RoutePolicyBundle`。
+- checksum 使用去除顶层 checksum 后的 RFC 8785/JCS UTF-8 canonical JSON；不物化 schema 默认值，数组顺序保留，摘要为小写 SHA-256。
+- 版本使用 SemVer 2.0.0；正常发布必须高于历史最高版本，相同版本仅同 checksum 幂等；回滚必须显式指定匹配的 last-known-good 快照且不降低历史版本水位。
 - 校验成功后构造不可变 `GatewayRuntimeSnapshot`，使用 `AtomicReference` 原子切换。
 - 每个请求在开始时固定 snapshot version，避免处理中途策略变化。
 - 保存最近有效快照到本地文件，带 checksum；启动时 Nacos 不可用可加载快照。
 - Discovery Locator 默认关闭；路由只来自已验证 bundle。
+
+### 6.1 Phase 2 contract closure
+
+Phase 2 已完成。严格 SemVer 2.0.0 由领域值对象和 schema 共同执行，数字
+prerelease 标识（例如 `01`）拒绝；checksum 只能是输入本身的小写 64 位 SHA-256
+十六进制，不做大小写修正。`PUBLISH` 与 `ROLLBACK` 使用互斥命令形状：后者只含
+目标 version、checksum 和幂等键，应用必须从 `RuntimeSnapshotStore` 精确加载并
+重新校验后激活。`ReleaseTarget.versionLabel` 可选，traffic/canary map key 必须
+等于对象内部 `policyId`，CONNECT/TRACE 无批准的内部场景而默认拒绝。
+
+`RuntimeSnapshotStore` 仅定义纯 Java `CompletionStage` 端口：加载 LKG、按
+version+checksum 精确加载历史、按显式正数上限保存历史、读取/保存历史最高已接受
+版本；保存水位必须原子拒绝降级。本阶段不实现任何 adapter。
 
 ## 7. Authentication and authorization
 
@@ -162,6 +179,8 @@ Filter 顺序必须用常量和架构测试固定：
 - 重新设置 `X-Internal-User-Id`, `X-Internal-Channel-Id`, `X-Internal-Scopes`, `X-Request-Id`。
 - 使用内部 HMAC/JWT 或 TokenRelay 保护身份上下文；密钥来自 Secret Provider。
 - 通过 NetworkPolicy 阻止客户端绕过网关直连服务。
+
+认证策略没有无参构造或 PUBLIC 隐式默认；所有路由必须通过 JSON contract 显式绑定一个 `authenticationMode`。
 
 ## 8. Channel security and crypto
 
@@ -221,7 +240,7 @@ Filter 顺序必须用常量和架构测试固定：
 
 ### Unit
 
-- canonical request、policy validation、access decision、rate key、canary hash、ProblemDetail。
+- SemVer 合法/非法向量与 precedence、checksum 64 字符大小写和空白边界、policy map key 对齐、CONNECT/TRACE 拒绝、PUBLISH/ROLLBACK 互斥载荷、ValidationResult 元数据不变量、RuntimeSnapshotStore 异步方法签名、canonical request、policy candidate 全量稳定违规排序、access decision、SecretMaterial 清零、rate key、canary hash、ProblemDetail。
 
 ### Architecture
 
@@ -265,7 +284,7 @@ Filter 顺序必须用常量和架构测试固定：
 ### Development track
 
 1. Foundation/version/architecture（已完成）
-2. Domain models/application ports/architecture enforcement
+2. Domain models/application ports/architecture enforcement（Phase 2 已完成）
 3. Routing/config snapshot
 4. HTTP boundary/observability/error baseline
 5. JWT + legacy auth + authorization

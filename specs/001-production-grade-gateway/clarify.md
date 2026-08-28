@@ -33,6 +33,17 @@
 | CL-013 | 如何防止半配置生效？ | `RoutePolicyBundle` 完整校验后用不可变快照原子替换。 | 请求只看到完整版本。 |
 | CL-014 | 旧路由如何兼容？ | 通过配置保留 `/damai/{service}/**` 和 StripPrefix 语义，不把兼容逻辑硬编码到业务类。 | 兼容且可逐步下线。 |
 
+| CL-045 | 策略包 checksum 如何计算？ | 对去掉顶层 `checksum` 的完整 JSON 使用 RFC 8785/JCS 规范化，UTF-8 编码后计算 SHA-256，并以小写 64 位十六进制保存；不注入 schema 默认值，数组顺序保持不变。 | 消除不同 JSON 排版、键顺序和默认值处理造成的校验和歧义，并避免循环依赖。 |
+| CL-046 | 版本如何比较？ | `version` 使用 SemVer 2.0.0 precedence；正常发布必须高于历史最高已接受版本，相同版本只有 checksum 相同才幂等，其他情况拒绝。 | 防止旧包重放和同版本内容替换。 |
+| CL-047 | 回滚如何触发？ | 只能显式使用 `ROLLBACK`，目标必须是本地 last-known-good 中版本与 checksum 均匹配的快照；回滚仍重新校验，且不降低历史最高版本水位。 | 既支持快速恢复，又避免低版本候选隐式绕过发布门禁。 |
+| CL-048 | 校验何时构造领域包？ | `RoutePolicyValidationUseCase` 接收有界原始 JSON 候选，先完成 schema 校验并收集全部违规，再在无违规时构造 `RoutePolicyBundle`；结果按 path/code/message 稳定排序，元数据不可读时为空。 | 让格式错误也能得到完整、可重复的管理诊断。 |
+| CL-049 | 加密配置由哪个对象负责？ | 只有 `SecurityPolicy.requestEncryptionMode` 和 `responseEncryptionMode` 负责请求/响应加密；`LegacyCompatibility` 只负责旧错误包装、旧身份 Header 和 HTTP 200 兼容。 | 消除两套加密开关导致的矛盾配置和来源不明。 |
+| CL-050 | 激活动作如何携带数据？ | `PUBLISH` 携带已经通过校验的 `RoutePolicyBundle`；`ROLLBACK` 只携带目标 version、checksum 和 idempotency key，bundle 必须为空。应用按 version+checksum 精确读取本地历史快照并重新校验。 | 防止调用方伪造回滚内容或绕过重新校验。 |
+| CL-051 | RuntimeSnapshotStore 最小能力是什么？ | 纯 Java 异步端口必须支持 LKG、version+checksum 精确历史查找、有限历史保留、最高已接受 SemVer 水位读写；水位写入原子拒绝降级。 | 让回滚恢复与发布门禁可表达且不绑定 Redis/文件实现。 |
+| CL-052 | ReleaseTarget.versionLabel 是否必填？ | 可选，仅用于观测和审计；serviceId 与 metadataSelector 才是目标选择条件。 | 与领域构造器和 JSON contract 统一。 |
+| CL-053 | 策略 map key 与 policyId 是否重复？ | 保留二者以区分外部引用和内部对象字段，但要求 trafficPolicies/canaryPolicies 的 map key 严格等于内部 policyId，并在语义校验中拒绝不一致。 | 消除别名引用导致的策略错配。 |
+| CL-054 | CONNECT/TRACE 是否开放？ | 默认拒绝 CONNECT 和 TRACE；当前 specs 没有可测试的内部使用场景，因此 schema、领域路由和重试契约均不接受它们。 | 避免意外开放隧道或诊断能力。 |
+
 ## 4. Authentication and trust decisions
 
 | ID | Question | Resolved decision | Rationale |

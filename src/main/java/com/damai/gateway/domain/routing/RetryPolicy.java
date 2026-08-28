@@ -48,9 +48,12 @@ public record RetryPolicy(
         }
         // 非幂等重试可能重复下单或支付，必须同时具备路由显式授权和客户端幂等键。
         boolean containsNonIdempotent = methods.stream().anyMatch(method -> switch (method) {
-            case POST, PUT, PATCH, DELETE, CONNECT -> true;
+            case POST, PUT, PATCH, DELETE -> true;
             default -> false;
         });
+        if (methods.stream().anyMatch(method -> method == HttpMethod.CONNECT || method == HttpMethod.TRACE)) {
+            throw new IllegalArgumentException("CONNECT and TRACE are not allowed for retry");
+        }
         if (containsNonIdempotent && (!allowNonIdempotent || !requireIdempotencyKey)) {
             throw new IllegalArgumentException(
                     "non-idempotent retry requires allowNonIdempotent and requireIdempotencyKey");

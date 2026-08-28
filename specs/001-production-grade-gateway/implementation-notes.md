@@ -173,3 +173,23 @@ This section supersedes the earlier incomplete audit for the current working tre
 
 - `mvn -B -ntp clean verify`: **PASS** on 2026-08-27；普通测试共 27 个，无失败、错误或跳过；Java 17 `--release` 编译、Spotless 检查和 SpotBugs（0 bugs）均通过。
 - T021 已在 `tasks.md` 标记完成；T022 及之后任务仍未勾选，未运行 `$speckit-converge`。
+
+## 2026-08-28 — Phase 2 remediation: T011, T012, T017, T018, T021
+
+本次按用户指令重新打开且仅处理 T011、T012、T017、T018、T021；T022 及后续任务没有实现，没有 commit、push 或运行 `$speckit-converge`。
+
+### Remediation decisions
+
+- 删除 `SecurityPolicy` 无参构造；认证模式必须从外部 JSON 的 `authenticationMode` 显式进入领域模型。
+- `AuthenticatedPrincipal` 的 `toString()` 不再输出 subject/userId/channelId/tenantId/roles/scopes，`AccessDecision` 不再输出 decisionCode、principal 或审计属性键，只保留非敏感诊断计数和状态。
+- `route-policy.schema.json`、`RoutePolicyBundle` 和 `LegacyCompatibility` 对齐字段；`LegacyCompatibility` 仅有 `legacyErrorEnvelope`、`legacyIdentityHeaders`、`forceHttp200Errors`。加密唯一来自 `SecurityPolicy.requestEncryptionMode` 和 `responseEncryptionMode`，删除 `legacyEncryption` 来源。
+- `ProtocolPolicy.responseCacheEnabled` 与 JSON 同名；schema 的嵌套结构、`defaults`、韧性/流量/灰度字段与领域模型保持一致。JSON 的 `*Millis` 在适配器边界转换为领域 `Duration`。
+- `RoutePolicyCandidate` 在应用入站边界承载有界原始 JSON；`ValidationResult` 允许版本/checksum 尚不可读，并按 path/code/message 稳定排序而不丢弃违规项。T022 仍负责后续实际 schema validator。
+- `RoutePolicySource` 同步改为只返回原始 JSON 文本，由应用入站边界包装为 `RoutePolicyCandidate`；`RuntimeSnapshotStore` 仍只接受已验证 `RoutePolicyBundle`，因此配置来源不能绕过 schema/语义校验直接进入运行时。
+- `SecretMaterial` 实现 `AutoCloseable`，`destroy()`/`close()` 幂等清零，销毁后 `copy()` 拒绝读取；测试覆盖防御复制、生命周期和重复销毁。
+- specs 全部明确 checksum canonicalization、SemVer 2.0.0 precedence、正常发布的历史最高版本门槛和显式 last-known-good 回滚语义。
+
+### Validation evidence
+
+- `mvn -B -ntp test`: **PASS**；29 个普通测试无失败、错误或跳过。
+- `mvn -B -ntp clean verify`: **PASS**；29 个普通测试无失败、错误或跳过，Java 17 release 编译、Spotless 和 SpotBugs 均通过；T022 及之后任务保持未勾选。

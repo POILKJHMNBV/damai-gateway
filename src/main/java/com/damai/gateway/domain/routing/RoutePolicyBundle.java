@@ -14,9 +14,9 @@ import java.util.Set;
 /**
  * 控制面一次原子发布的完整不可变策略包；构造成功表示路由引用和关键安全组合自洽。
  *
- * @param version 策略包版本
+ * @param version SemVer 2.0.0 策略包版本
  * @param issuedAt 发布时间
- * @param checksum 规范化载荷校验和
+ * @param checksum 去除 checksum 字段后的 canonical JSON 的小写 SHA-256
  * @param routes 显式路由列表，routeId 必须唯一
  * @param securityPolicies 安全策略映射
  * @param trafficPolicies 流量策略映射
@@ -37,11 +37,11 @@ public record RoutePolicyBundle(
 
     /** 创建完整策略包并校验所有路由的引用完整性和协议安全约束。 */
     public RoutePolicyBundle {
-        version = DomainValidation.requiredText("version", version);
+        version = DomainValidation.policyVersion(version);
         if (issuedAt == null) {
             throw new IllegalArgumentException("issuedAt must not be null");
         }
-        checksum = DomainValidation.requiredText("checksum", checksum);
+        checksum = DomainValidation.sha256Checksum(checksum);
         routes = DomainValidation.immutableList("routes", routes);
         securityPolicies = DomainValidation.immutableMap("securityPolicies", securityPolicies);
         trafficPolicies = DomainValidation.immutableMap("trafficPolicies", trafficPolicies);
@@ -50,6 +50,17 @@ public record RoutePolicyBundle(
         if (defaults == null) {
             throw new IllegalArgumentException("defaults must not be null");
         }
+        // map key 是唯一的外部引用名，必须与内部 policyId 相同，避免两套标识指向不同策略。
+        trafficPolicies.forEach((key, policy) -> {
+            if (!key.equals(policy.policyId())) {
+                throw new IllegalArgumentException("traffic policy map key must equal policyId: " + key);
+            }
+        });
+        canaryPolicies.forEach((key, policy) -> {
+            if (!key.equals(policy.policyId())) {
+                throw new IllegalArgumentException("canary policy map key must equal policyId: " + key);
+            }
+        });
         // 策略包必须整体自洽后才能原子激活，不能把引用校验推迟到请求路径。
         Set<String> routeIds = new HashSet<>();
         for (GatewayRoutePolicy route : routes) {
@@ -60,10 +71,12 @@ public record RoutePolicyBundle(
                 throw new IllegalArgumentException("missing security policy: " + route.securityPolicyRef());
             }
             SecurityPolicy securityPolicy = securityPolicies.get(route.securityPolicyRef());
-            // 响应加密需要完整聚合 Body，与流式响应和 WebSocket 协议互斥。
+            // 请求解密和响应加密都需要聚合 Body；流式协议必须保持帧/背压语义，不能进入转换链。
             if ((route.protocolPolicy().streaming() || route.protocolPolicy().websocket())
-                    && securityPolicy.responseEncryptionMode() != com.damai.gateway.domain.access.EncryptionMode.NONE) {
-                throw new IllegalArgumentException("streaming routes cannot enable response encryption");
+                    && (securityPolicy.requestEncryptionMode() != com.damai.gateway.domain.access.EncryptionMode.NONE
+                            || securityPolicy.responseEncryptionMode()
+                                    != com.damai.gateway.domain.access.EncryptionMode.NONE)) {
+                throw new IllegalArgumentException("streaming routes cannot enable body encryption");
             }
             if (!resiliencePolicies.containsKey(route.resiliencePolicyRef())) {
                 throw new IllegalArgumentException("missing resilience policy: " + route.resiliencePolicyRef());

@@ -2,7 +2,7 @@
 
 **Feature Branch**: `001-production-grade-gateway`  
 **Created**: 2026-08-25  
-**Status**: Implementation in progress — Phase 1 complete
+**Status**: Phase 2 contract closure complete; Phase 3 T022 and later deferred
 **Input**: 从零实现一个生产级 API Gateway，保留原网关的路由、服务发现、渠道验签、报文加解密、登录校验、接口限流、灰度路由、审计、文档聚合等能力；补齐现代网关常用能力；消除旧实现中的安全绕过、阻塞调用、ThreadLocal、错误限流、过度聚合响应体、错误 HTTP 语义等问题。
 
 ## 1. Scope
@@ -125,6 +125,17 @@
 - **FR-003** 路由和策略必须以版本化 `RoutePolicyBundle` 发布并进行 schema、引用完整性和安全语义校验。
 - **FR-004** 配置刷新必须原子切换，并保存 last-known-good 快照和校验失败信息。
 - **FR-005** 路由必须支持 `/damai/{service}/**`、`StripPrefix=2` 等旧路径兼容配置，但不得把所有注册中心服务自动暴露到公网。
+
+#### Policy bundle contract and lifecycle
+
+- 外部 `contracts/route-policy.schema.json` 是 `RoutePolicyBundle` 的唯一 JSON contract。字段名、嵌套结构、布尔开关和字段来源必须一一映射；时间值在 JSON 中使用 `*Millis`，构造成领域 `Duration`，不能由适配器另造同义字段。
+- `SecurityPolicy` 必须包含 `authenticationMode`，且值只能是 `PUBLIC`、`JWT`、`LEGACY_SESSION` 或 `JWT_OR_LEGACY`；领域模型没有无参认证策略。`LegacyCompatibility` 只包含 `legacyErrorEnvelope`、`legacyIdentityHeaders`、`forceHttp200Errors`，不拥有任何加密开关。
+- 请求和响应加密唯一来源分别是 `SecurityPolicy.requestEncryptionMode` 与 `SecurityPolicy.responseEncryptionMode`。不得新增或读取 `LegacyCompatibility`、路由或协议对象中的第二套加密开关。
+- 校验和是 `SHA-256` 的小写 64 位十六进制文本，计算输入为去掉顶层 `checksum` 字段后的整个 JSON 文档：UTF-8 编码，按 RFC 8785/JCS 规范化对象键和值，数组顺序保持不变，不注入 schema `default`，再计算摘要。候选文档在 schema 阶段可以没有 checksum；进入可激活的 `RoutePolicyBundle` 前必须有且校验通过。
+- `version` 使用 SemVer 2.0.0。正常发布按 SemVer precedence 比较：只有高于历史最高已接受版本的候选才能激活；相同版本只有 checksum 相同才作为幂等重复，否则冲突；低版本不得隐式回滚。
+- 激活契约中 `PUBLISH` 必须携带已校验的 `RoutePolicyBundle`；`ROLLBACK` 只能携带目标 `version`、目标 `checksum` 和 `idempotencyKey`，不得携带 bundle。应用层必须按 version+checksum 从可信本地历史快照加载，并重新执行 schema、引用、安全语义和 checksum 校验后原子替换 active snapshot。回滚不降低历史最高已接受版本，后续正常发布仍须高于该历史最高版本。
+- `ReleaseTarget.versionLabel` 是可选观测元数据；`trafficPolicies` 与 `canaryPolicies` 的 map key 必须分别等于内部 `policyId`，该等式属于 schema 之后的语义校验。没有经批准的内部 CONNECT/TRACE 场景，因此路由和重试策略默认拒绝这两个方法。
+- 策略校验入站边界接收有大小上限的原始 JSON 候选文档，先返回所有 schema/语义违规，再允许构造成领域包；违规项按 `path`、`code`、`message` 升序稳定排序，不能在首个错误处短路。版本或 checksum 尚不可读时在校验结果中省略对应字段。
 
 ### Request trust boundary
 

@@ -50,11 +50,12 @@ paths:
   /internal/gateway/policies/refresh:
     post:
       operationId: refreshPolicyBundle
-      parameters:
-        - in: header
-          name: Idempotency-Key
-          required: true
-          schema: { type: string, minLength: 8, maxLength: 128 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ActivationCommand'
       responses:
         '202':
           description: Refresh accepted
@@ -117,7 +118,8 @@ components:
         policyVersion: { type: string }
     ValidationResult:
       type: object
-      required: [valid, checksum, violations]
+      description: Version and checksum are omitted when the raw candidate fails before those fields can be read. Violations are sorted by path, code, then message.
+      required: [valid, violations]
       properties:
         valid: { type: boolean }
         version: { type: string }
@@ -131,6 +133,38 @@ components:
               code: { type: string }
               path: { type: string }
               message: { type: string }
+    ActivationCommand:
+      description: PUBLISH carries a validated bundle; ROLLBACK carries only an exact snapshot key and idempotency key.
+      oneOf:
+        - $ref: '#/components/schemas/PublishActivation'
+        - $ref: '#/components/schemas/RollbackActivation'
+      discriminator:
+        propertyName: mode
+    PublishActivation:
+      type: object
+      additionalProperties: false
+      required: [mode, bundle, idempotencyKey]
+      properties:
+        mode: { const: PUBLISH }
+        bundle:
+          allOf:
+            - $ref: './route-policy.schema.json'
+            - required: [checksum]
+        idempotencyKey: { type: string, minLength: 8, maxLength: 128 }
+    RollbackActivation:
+      type: object
+      additionalProperties: false
+      required: [mode, targetVersion, targetChecksum, idempotencyKey]
+      properties:
+        mode: { const: ROLLBACK }
+        targetVersion:
+          type: string
+          description: Exact SemVer version to find in the trusted local history.
+          pattern: '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(?:0|[1-9][0-9]*|[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[A-Za-z-][0-9A-Za-z-]*))*)?(\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$'
+        targetChecksum:
+          type: string
+          pattern: '^[a-f0-9]{64}$'
+        idempotencyKey: { type: string, minLength: 8, maxLength: 128 }
     RefreshAccepted:
       type: object
       required: [operationId, status]

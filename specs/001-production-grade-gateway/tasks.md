@@ -18,28 +18,28 @@
 
 ## Phase 2 — Domain, application ports and architecture enforcement
 
-- [x] T011 [P] 创建 `domain/routing` 中 `RoutePolicyBundle`、`GatewayRoutePolicy`、`ProtocolPolicy`、`LegacyCompatibility` 不可变模型。
-- [x] T012 [P] 创建 `domain/access` 中 `AuthenticationMode`、`SecurityPolicy`、`AccessRequest`、`AuthenticatedPrincipal`、`AccessDecision`。
+- [x] T011 [P] 收口 `domain/routing` 中 `RoutePolicyBundle`、`GatewayRoutePolicy`、`ProtocolPolicy`、`LegacyCompatibility` 不可变模型：Java 与 JSON Schema 严格遵守 SemVer 2.0.0（含 prerelease 数字标识前导零拒绝）和小写 64 位 SHA-256 输入；traffic/canary map key 必须等于内部 `policyId`；`ReleaseTarget.versionLabel` 可选；无经批准内部场景时拒绝 CONNECT/TRACE；LegacyCompatibility 不含加密开关。补充合法/非法版本、checksum、方法和标识对齐向量。
+- [x] T012 [P] 创建并 remediation `domain/access` 中 `AuthenticationMode`、`SecurityPolicy`、`AccessRequest`、`AuthenticatedPrincipal`、`AccessDecision`；SecurityPolicy 无 PUBLIC 无参默认，诊断文本不得泄露身份或权限信息。
 - [x] T013 [P] 创建 `domain/access` 中 `ChannelCredentialSet`、credential version/status/value objects，不在 `toString` 暴露秘密。
 - [x] T014 [P] 创建 `domain/traffic` 中 `TrafficIdentity`、`TrafficPolicy`、`TrafficDecision`、`BackendFailureMode`。
 - [x] T015 [P] 创建 `domain/routing`/`release` 中 `ResiliencePolicy`、`CanaryPolicy`、`ReleaseTarget`。
 - [x] T016 [P] 创建 `domain/audit/GatewayAuditEvent` 和事件类型/decision code 枚举。
-- [x] T017 创建 application ports：`RoutePolicySource`, `RuntimeSnapshotStore`, `ChannelCredentialProvider`, `LegacySessionRepository`, `ReplayNonceStore`, `RateLimitEngine`, `AuditEventPublisher`, `SecretProvider`。实现证据：8 个端口均位于 `application.port.out`，使用纯 Java `CompletionStage`/`Optional`，未创建 adapter。
-- [x] T018 在 `src/main/java/com/damai/gateway/application/port/in/{routing,access,traffic,release,audit}/` 定义 route validation/activation、access、traffic、canary、audit 的输入输出契约和组合边界；`application.service` 仅作具体应用服务实现预留包。禁止创建返回固定值的空实现，实际实现随首次使用它的用户场景任务落地。实现证据：19 个不可变 command/query/result/枚举/用例值对象按业务能力归入 `application.port.in`，并定义 6 个入站用例接口（`RoutePolicyValidationUseCase`、`RoutePolicyActivationUseCase`、`AccessEvaluationUseCase`、`TrafficEvaluationUseCase`、`CanarySelectionUseCase`、`AuditRecordingUseCase`）；T017 的 8 个出站端口继续位于 `application.port.out`，未创建 ServiceImpl/Manager。
+- [x] T017 收口 application 出站 ports：保留 8 个纯 Java `CompletionStage`/`Optional` 端口，`RoutePolicySource` 只返回原始 JSON 文本并由入站边界包装为 `RoutePolicyCandidate`；扩充 `RuntimeSnapshotStore` 表达 LKG 加载、version+checksum 精确历史加载、有限数量历史保存、最高已接受 SemVer 水位读写及水位不可降低约束；只定义并测试端口，不创建基础设施 adapter。`SecretMaterial` 支持 close/destroy、幂等清零和销毁后拒绝读取。
+- [x] T018 收口 application.port.in 契约：raw JSON 先 schema/语义校验再映射 domain；`ValidationResult` 按 path/code/message 返回全部违规，valid=true 必须带 version/checksum；激活命令强制互斥形状——PUBLISH 携带已校验 bundle，ROLLBACK 只携带目标 version、checksum、idempotency key，应用按精确快照重新校验；其余 access/traffic/canary/audit 输入输出保持无框架边界，不创建空实现。
 - [x] T019 [P] 创建 ArchUnit 测试，禁止 domain/application 依赖 WebFlux、Gateway、Redis、Kafka、Nacos、WebClient 和 infrastructure。实现证据：`ArchitectureRulesTest` 保留 domain 仅依赖 Java/domain 与 domain 不依赖外层的既有断言，新增 application 禁止 WebFlux/Gateway/Redis/Kafka/Nacos/WebClient、interfaces、infrastructure，interfaces 禁止 application.port.out，application.service 仅允许 application.port.in/out、domain 和 Java 且允许空包，infrastructure 禁止 application.service/interfaces 的分层断言。
 - [x] T020 [P] 创建 ArchUnit/静态规则，禁止生产代码使用 `RestTemplate`、OpenFeign、`Future.get`、`Thread.sleep`、同步 RedisTemplate 和普通请求 ThreadLocal。实现证据：`ArchitectureRulesTest` 覆盖 RestTemplate/OpenFeign/Jedis/同步 RedisTemplate、JDBC/JPA/MyBatis/Dubbo 依赖，Future.get/join（含 toFuture().get）、Thread.sleep/join、Reactor block/blockOptional、Semaphore acquire/acquireUninterruptibly，以及 ThreadLocal/InheritableThreadLocal；生产类使用 test-excluded importer 检查，既有断言未删除或放宽。
-- [x] T021 为 T011–T018 的 value object、校验和 decision 编写单元测试。实现证据：`DomainModelsTest` 覆盖领域集合防御复制、routeId 唯一性、策略引用完整性、URI scheme 白名单、streaming/WebSocket 与缓存/响应加密冲突、非幂等重试幂等键约束、凭证时间窗、流量维度唯一性、灰度比例/禁用一致性、决策状态码和敏感信息脱敏；`ApplicationContractsTest` 覆盖入站 command/query/result 非空边界、幂等键长度/脱敏、ValidationResult 一致性、激活结果边界、Access/Traffic/Canary/Audit 契约和集合不可变性；`OutboundPortsTest` 使用 ArchUnit 验证出站端口签名仅依赖 JDK、端口和领域类型。`SecretMaterial` 未保留仅为测试便利的 equals/hashCode 内容值语义。`mvn -B -ntp clean verify` 通过，27 个测试无失败/错误/跳过，Spotless 和 SpotBugs 均通过；T022 未实施。
+- [x] T021 为 T011、T017、T018 收口编写并更新契约测试：`DomainModelsTest` 覆盖 SemVer 合法/非法向量与 precedence、checksum 小写/长度/空白边界、map key 对齐、CONNECT/TRACE 拒绝、集合防御复制、加密来源和诊断脱敏；`ApplicationContractsTest` 覆盖 PUBLISH/ROLLBACK 互斥载荷、回滚不得携带 bundle、ValidationResult 元数据不变量、原始候选边界、全部违规稳定排序和 SecretMaterial 生命周期；`OutboundPortsTest` 验证 RuntimeSnapshotStore 六项纯 Java 异步能力及出站依赖边界。验证命令为 `mvn -B -ntp clean verify`；本任务不实施 T022+。
 
 ## Phase 3 — Route policy bundle, Nacos and atomic runtime snapshot [US1]
 
-- [ ] T022 [US1] 将 `contracts/route-policy.schema.json` 复制到 resources，并实现 schema 校验器。
-- [ ] T023 [US1] 实现语义校验：唯一 routeId、引用存在、URI scheme 白名单、路径冲突、Discovery Locator 禁止、streaming/crypto/cache 冲突。
-- [ ] T024 [US1] 实现重试安全校验：非幂等 method 默认禁止 retry，启用时要求 idempotency policy。
-- [ ] T025 [US1] 实现 `GatewayRuntimeSnapshot` 不可变对象和 `AtomicReference` 激活器；每请求固定 snapshot version。
-- [ ] T026 [US1] 实现 `NacosRoutePolicySource`，使用 `spring.config.import`/监听机制，不使用 bootstrap.yml 旧机制。
-- [ ] T027 [US1] 实现 classpath/local file policy source，支持本地开发和 Nacos 灾备。
-- [ ] T028 [US1] 实现 checksum 验证、last-known-good 持久化和启动恢复；文件权限和敏感字段处理符合安全要求。
-- [ ] T029 [US1] 实现 Nacos 更新失败/非法 bundle 保留旧 snapshot，并发布指标、日志和审计事件。
+- [ ] T022 [US1] 将 `contracts/route-policy.schema.json` 复制到 resources，先将有界 raw JSON 映射为 schema 输入；验证严格 SemVer/checksum/方法白名单，并测试合法与非法 schema 向量。仅 schema 阶段不得构造 domain。
+- [ ] T023 [US1] 实现 raw JSON→domain 映射与语义校验：`*Millis`→`Duration`、唯一 routeId、引用存在、traffic/canary map key=内部 policyId、URI scheme 白名单、路径冲突、Discovery Locator 禁止、CONNECT/TRACE 拒绝及 streaming/crypto/cache 冲突；测试全量稳定违规排序。
+- [ ] T024 [US1] 实现 RFC 8785/JCS canonicalization 与 checksum 计算/比较：去除顶层 checksum、UTF-8、键排序、数组顺序保留、不注入 schema default；校验结果必须比较原始小写 64 位摘要；补充 canonical 金样和篡改测试。
+- [ ] T025 [US1] 实现 SemVer 2.0.0 precedence 与高版本水位 admission：PUBLISH 仅接受高于历史最高版本，同版本仅同 checksum 幂等，其余冲突；创建不可变 `GatewayRuntimeSnapshot` 和 `AtomicReference`，每请求固定 snapshot version；测试 precedence/水位/原子切换。
+- [ ] T026 [US1] 实现 `NacosRoutePolicySource`，使用 `spring.config.import`/监听机制，不使用 bootstrap.yml 旧机制；来源只能进入 raw JSON 校验管线，测试更新顺序和非法输入不越过 mapper。
+- [ ] T027 [US1] 实现 classpath/local file policy source，支持本地开发和 Nacos 灾备；所有来源统一 raw JSON→schema→domain 路径，测试来源切换和边界大小。
+- [ ] T028 [US1] 实现精确回滚查找与重新校验：ROLLBACK 仅用目标 version+checksum 从可信历史快照加载，重新执行 schema/映射/语义/checksum 校验后原子激活；持久化 LKG、有限历史保留和不可降低高版本水位，测试缺失/错 checksum/损坏快照与 retention。
+- [ ] T029 [US1] 实现 Nacos 更新失败/非法 bundle 保留旧 snapshot，并发布指标、日志和审计事件；测试失败模式、旧快照继续服务、历史保留上限和 rollback watermark 不降低。
 - [ ] T030 [US1] 实现从 `GatewayRoutePolicy` 生成 Spring `RouteDefinition`/RouteLocator 的适配器，只暴露显式白名单路由。
 - [ ] T031 [US1] 支持 `/damai/{service}/**` 与 `StripPrefix=2` 的配置示例，不硬编码具体服务。
 - [ ] T032 [US1] 编写 bundle schema、冲突、原子切换、LKG 恢复和错误更新集成测试。
