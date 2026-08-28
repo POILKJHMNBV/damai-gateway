@@ -152,3 +152,24 @@ This section supersedes the earlier incomplete audit for the current working tre
 
 - `mvn -B -ntp clean verify`: **PASS** on 2026-08-27; 23 个测试无失败/错误/跳过，其中 `ArchitectureRulesTest` 运行 11 个规则测试；Java 17 `--release` 编译、Spotless 检查和 SpotBugs（0 bugs）均通过。
 - T021 保持未勾选；T022 及之后任务保持未勾选。本次未运行 `$speckit-converge`，未 commit、未 push。
+
+## 2026-08-27 — T021 unit and contract tests for T011–T018
+
+### Scope
+
+本次只收口 T021，未实施 T022，也未创建 schema 校验器、语义校验器、路由适配器、infrastructure adapter 或 application service 空壳实现；未 commit、未 push。
+
+### Test coverage
+
+- `DomainModelsTest` 补齐领域模型测试：策略包及领域集合的防御复制/不可变访问器、routeId 唯一性、security/traffic/resilience/canary 引用完整性、`lb`/`https` URI 白名单、streaming/WebSocket 与缓存/响应加密冲突、非幂等重试必须同时显式允许并要求幂等键、凭证有效时间窗、流量维度唯一性、灰度比例与禁用状态一致性、访问决策状态码及流量决定提示的一致性、审计/身份/签名/引用的敏感信息脱敏。
+- `ApplicationContractsTest` 补齐入站契约测试：command/query/result 必填边界、`IdempotencyKey` 8～128 字符边界与脱敏、`ValidationResult.valid` 与违规集合一致性及集合不可变性、全部 `ActivationOutcome` 边界、Access/Traffic/Canary/Audit 用例契约。用例接口通过编译期 lambda 赋值和调用验证，没有使用反射替代正常契约测试。
+- `OutboundPortsTest` 使用 ArchUnit 检查 `application.port.out` 的签名依赖只允许 JDK、出站端口和领域类型，因此不会泄漏 Spring、Reactor、Redis、Kafka、Nacos、WebClient 或 infrastructure 类型。`SecretMaterial` 测试只验证输入/输出字节的防御复制和固定脱敏文本。
+
+### SecretMaterial API decision
+
+仓库搜索未发现生产代码需要对敏感字节材料执行内容相等或哈希运算；原有 `equals/hashCode` 的唯一说明是便于契约测试。为避免把秘密材料扩展成可参与值比较/集合键的生产 API，本次移除这两个覆盖，仅保留复制读取和脱敏文本表示，测试不依赖内容值相等。
+
+### Validation evidence
+
+- `mvn -B -ntp clean verify`: **PASS** on 2026-08-27；普通测试共 27 个，无失败、错误或跳过；Java 17 `--release` 编译、Spotless 检查和 SpotBugs（0 bugs）均通过。
+- T021 已在 `tasks.md` 标记完成；T022 及之后任务仍未勾选，未运行 `$speckit-converge`。

@@ -8,6 +8,7 @@ import com.damai.gateway.domain.access.ChannelCredentialSet;
 import com.damai.gateway.domain.access.CredentialStatus;
 import com.damai.gateway.domain.access.EncryptionMode;
 import com.damai.gateway.domain.access.SecurityPolicy;
+import com.damai.gateway.domain.access.SignatureMetadata;
 import com.damai.gateway.domain.audit.AuditDecisionCode;
 import com.damai.gateway.domain.audit.AuditEventType;
 import com.damai.gateway.domain.audit.GatewayAuditEvent;
@@ -40,12 +41,14 @@ import org.junit.jupiter.api.Test;
 import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -60,41 +63,99 @@ class DomainModelsTest {
     void routeBundleCopiesCollectionsAndValidatesReferences() {
         Map<String, SecurityPolicy> security = new HashMap<>();
         security.put("public", new SecurityPolicy());
+        Map<String, com.damai.gateway.domain.traffic.TrafficPolicy> traffic = new HashMap<>();
+        traffic.put("traffic", trafficPolicy());
         Map<String, ResiliencePolicy> resilience = new HashMap<>();
         resilience.put("default", resiliencePolicy());
-        List<GatewayRoutePolicy> routes = List.of(route());
-        RoutePolicyBundle bundle = new RoutePolicyBundle("v1", NOW, "sha256", routes, security, Map.of(), resilience,
-                Map.of(), new GatewayDefaults());
+        Map<String, CanaryPolicy> canary = new HashMap<>();
+        canary.put("canary", canaryPolicy());
+        List<GatewayRoutePolicy> routes = new ArrayList<>(List.of(route("route", "traffic", "canary")));
+        RoutePolicyBundle bundle = new RoutePolicyBundle("v1", NOW, "sha256", routes, security, traffic, resilience,
+                canary, new GatewayDefaults());
 
+        routes.clear();
         security.put("later", new SecurityPolicy());
+        traffic.clear();
+        resilience.clear();
+        canary.clear();
 
         assertEquals(1, bundle.routes().size());
+        assertEquals(1, bundle.securityPolicies().size());
+        assertEquals(1, bundle.trafficPolicies().size());
+        assertEquals(1, bundle.resiliencePolicies().size());
+        assertEquals(1, bundle.canaryPolicies().size());
+        assertThrows(UnsupportedOperationException.class, () -> bundle.routes().clear());
         assertThrows(UnsupportedOperationException.class, () -> bundle.securityPolicies().put("x", new SecurityPolicy()));
+        assertThrows(UnsupportedOperationException.class, () -> bundle.trafficPolicies().clear());
+        assertThrows(UnsupportedOperationException.class, () -> bundle.resiliencePolicies().clear());
+        assertThrows(UnsupportedOperationException.class, () -> bundle.canaryPolicies().clear());
         assertThrows(IllegalArgumentException.class, () -> new RoutePolicyBundle(
                 "v1", NOW, "sha256", List.of(route(), route()), Map.of("public", new SecurityPolicy()), Map.of(),
-                resilience, Map.of(), new GatewayDefaults()));
+                Map.of("default", resiliencePolicy()), Map.of(), new GatewayDefaults()));
+        GatewayRoutePolicy referencedRoute = route("referenced", "traffic", "canary");
+        assertThrows(IllegalArgumentException.class, () -> new RoutePolicyBundle(
+                "v1", NOW, "sha256", List.of(referencedRoute), Map.of(), Map.of("traffic", trafficPolicy()),
+                Map.of("default", resiliencePolicy()), Map.of("canary", canaryPolicy()), new GatewayDefaults()));
+        assertThrows(IllegalArgumentException.class, () -> new RoutePolicyBundle(
+                "v1", NOW, "sha256", List.of(referencedRoute), Map.of("public", new SecurityPolicy()),
+                Map.of("traffic", trafficPolicy()), Map.of(), Map.of("canary", canaryPolicy()), new GatewayDefaults()));
+        assertThrows(IllegalArgumentException.class, () -> new RoutePolicyBundle(
+                "v1", NOW, "sha256", List.of(referencedRoute), Map.of("public", new SecurityPolicy()), Map.of(),
+                Map.of("default", resiliencePolicy()), Map.of("canary", canaryPolicy()), new GatewayDefaults()));
+        assertThrows(IllegalArgumentException.class, () -> new RoutePolicyBundle(
+                "v1", NOW, "sha256", List.of(referencedRoute), Map.of("public", new SecurityPolicy()),
+                Map.of("traffic", trafficPolicy()), Map.of("default", resiliencePolicy()), Map.of(), new GatewayDefaults()));
     }
 
     @Test
     void routeAndProtocolRejectUnsafeCombinations() {
+        assertDoesNotThrow(() -> routeWithUri(URI.create("lb://downstream")));
+        assertDoesNotThrow(() -> routeWithUri(URI.create("https://downstream.example")));
         assertThrows(IllegalArgumentException.class, () -> new ProtocolPolicy(
                 false, true, 1, 1, Set.of(), Set.of(), false, false));
+        assertThrows(IllegalArgumentException.class, () -> new ProtocolPolicy(
+                true, false, 1, 1, Set.of(), Set.of(), true, false));
+        assertThrows(IllegalArgumentException.class, () -> new ProtocolPolicy(
+                true, true, 1, 1, Set.of(), Set.of(), true, false));
+        assertThrows(IllegalArgumentException.class, () -> routeWithUri(URI.create("http://downstream")));
+        assertThrows(IllegalArgumentException.class, () -> routeWithUri(URI.create("file:///tmp/payload")));
+        assertThrows(IllegalArgumentException.class, () -> routeWithUri(URI.create("https://user:secret@downstream")));
+        assertThrows(IllegalArgumentException.class, () -> routeWithUri(URI.create("https://downstream/path#fragment")));
         assertThrows(IllegalArgumentException.class, () -> new GatewayRoutePolicy(
                 "r", URI.create("http://downstream"), 1, List.of("/api/**"), Set.of(), 0,
                 "public", null, "default", null, new ProtocolPolicy(), new LegacyCompatibility()));
         assertThrows(IllegalArgumentException.class, () -> new GatewayRoutePolicy(
                 "r", URI.create("lb://downstream"), 1, List.of("/api/**"), Set.of(), 0,
+                "public", null, "default", null, new ProtocolPolicy(true, false, 1, 1, Set.of(), Set.of(), false, false),
+                new LegacyCompatibility(false, false, true)));
+        assertThrows(IllegalArgumentException.class, () -> new GatewayRoutePolicy(
+                "r", URI.create("lb://downstream"), 1, List.of("/api/**"), Set.of(), 0,
                 "public", null, "default", null, new ProtocolPolicy(true, false, 1, 1, Set.of(), Set.of(), false, true),
                 new LegacyCompatibility(false, false, true)));
+
+        GatewayRoutePolicy streamingRoute = new GatewayRoutePolicy(
+                "stream", URI.create("lb://downstream"), 1, List.of("/stream/**"), Set.of(), 0,
+                "encrypted", null, "default", null,
+                new ProtocolPolicy(true, true, 1, 1, Set.of(), Set.of(), false, false), new LegacyCompatibility());
+        assertThrows(IllegalArgumentException.class, () -> new RoutePolicyBundle(
+                "v1", NOW, "sha256", List.of(streamingRoute),
+                Map.of("encrypted", securityPolicy(EncryptionMode.HYBRID_V2)), Map.of(),
+                Map.of("default", resiliencePolicy()), Map.of(), new GatewayDefaults()));
     }
 
     @Test
     void accessModelsNormalizeAndRedactSensitiveValues() {
+        Set<String> scopes = new HashSet<>(Set.of(" read "));
+        Set<String> roles = new HashSet<>(Set.of(" viewer "));
         AccessRequest request = new AccessRequest(" get ", "/v1/items", "a=1", "items", null, false, null,
-                null, null, null, "127.0.0.1", Set.of(" read "), Set.of(" viewer "));
+                null, null, null, "127.0.0.1", scopes, roles);
+        scopes.add("write");
+        roles.add("operator");
         assertEquals("GET", request.method());
         assertEquals(Set.of("read"), request.requestedScopes());
         assertEquals(Set.of("viewer"), request.requestedRoles());
+        assertThrows(UnsupportedOperationException.class, () -> request.requestedScopes().add("write"));
+        assertThrows(UnsupportedOperationException.class, () -> request.requestedRoles().clear());
 
         AuthenticatedPrincipal principal = new AuthenticatedPrincipal(
                 "subject", "user", null, null, Set.of("viewer"), Set.of("read"), AuthenticationMode.JWT,
@@ -106,6 +167,15 @@ class DomainModelsTest {
         assertEquals("accepted", decision.auditAttributes().get("decision"));
         assertTrue(decision.toString().contains("[REDACTED]"));
         assertFalse(principal.toString().contains("raw-token-id"));
+        SignatureMetadata metadata = new SignatureMetadata("HMAC-SHA256", "signature-secret", "v2");
+        assertFalse(metadata.toString().contains("signature-secret"));
+        assertDoesNotThrow(() -> AccessDecision.allow(204, principal, Map.of()));
+        assertDoesNotThrow(() -> AccessDecision.deny("AUTH_REQUIRED", 401, Map.of()));
+        assertThrows(IllegalArgumentException.class, () -> AccessDecision.allow(199, principal, Map.of()));
+        assertThrows(IllegalArgumentException.class, () -> AccessDecision.allow(300, principal, Map.of()));
+        assertThrows(IllegalArgumentException.class, () -> AccessDecision.deny("AUTH_REQUIRED", 399, Map.of()));
+        assertThrows(IllegalArgumentException.class, () -> new AccessDecision(
+                false, "FORBIDDEN", 403, principal, Map.of()));
         assertThrows(IllegalArgumentException.class, () -> AccessDecision.allow(401, principal, Map.of()));
         assertThrows(IllegalArgumentException.class, () -> new AccessRequest(
                 "GET", "items", "", "route", null, false, null, null, null, null, null));
@@ -123,28 +193,44 @@ class DomainModelsTest {
         assertThrows(IllegalArgumentException.class, () -> new ChannelCredentialSet(
                 "partner", "v2", CredentialStatus.ACTIVE, NOW.plus(Duration.ofHours(1)), NOW, "HMAC-SHA256",
                 "verify", "encrypt", null, Duration.ZERO, Duration.ofMinutes(1)));
+        assertThrows(IllegalArgumentException.class, () -> new ChannelCredentialSet(
+                "partner", "v2", CredentialStatus.ACTIVE, NOW, NOW, "HMAC-SHA256",
+                "verify", "encrypt", null, Duration.ZERO, Duration.ofMinutes(1)));
+        assertThrows(IllegalArgumentException.class, () -> new ChannelCredentialSet(
+                "partner", "v2", CredentialStatus.ACTIVE, NOW, null, "HMAC-SHA256",
+                "verify", "encrypt", null, Duration.ofSeconds(-1), Duration.ofMinutes(1)));
+        assertThrows(IllegalArgumentException.class, () -> new ChannelCredentialSet(
+                "partner", "v2", CredentialStatus.ACTIVE, NOW, null, "HMAC-SHA256",
+                "verify", "encrypt", null, Duration.ZERO, Duration.ZERO));
         ChannelCredentialSet revoked = new ChannelCredentialSet(
                 "partner", "v2", CredentialStatus.REVOKED, NOW, null, "HMAC-SHA256",
                 "verify", "encrypt", null, Duration.ZERO, Duration.ofMinutes(1));
         assertEquals(CredentialStatus.REVOKED, revoked.status());
+        assertFalse(new com.damai.gateway.domain.access.SecretReference("vault://secret").toString().contains("vault://secret"));
     }
 
     @Test
     void trafficModelsEnforceBoundsAndKeepOrderedDimensions() {
         assertEquals(new TokenBucket(10.0, 20, 1), new TokenBucket(10.0, 20, 1));
-        List<TrafficDimension> dimensions = List.of(TrafficDimension.ROUTE, TrafficDimension.PRINCIPAL);
+        List<TrafficDimension> dimensions = new ArrayList<>(List.of(TrafficDimension.ROUTE, TrafficDimension.PRINCIPAL));
         TrafficPolicy policy = new TrafficPolicy("rush", dimensions,
                 new TokenBucket(10.0, 20, 1), List.of(new QuotaWindow(Duration.ofMinutes(1), 100)),
                 MissingKeyAction.DENY, BackendFailureMode.LOCAL_FALLBACK,
                 new LocalConcurrencyPolicy(4, Duration.ZERO, 8));
-        assertEquals(dimensions, policy.dimensions());
+        dimensions.clear();
+        assertEquals(List.of(TrafficDimension.ROUTE, TrafficDimension.PRINCIPAL), policy.dimensions());
         assertThrows(UnsupportedOperationException.class, () -> policy.dimensions().add(TrafficDimension.IP));
+        assertThrows(UnsupportedOperationException.class, () -> policy.quotas().clear());
         assertThrows(IllegalArgumentException.class, () -> new TokenBucket(1.0, 1, 2));
         assertThrows(IllegalArgumentException.class, () -> new TrafficPolicy("bad",
                 List.of(TrafficDimension.ROUTE, TrafficDimension.ROUTE), new TokenBucket(1, 1, 1), List.of(),
                 MissingKeyAction.DENY, BackendFailureMode.FAIL_CLOSED, new LocalConcurrencyPolicy(1, Duration.ZERO, 0)));
         assertInstanceOf(TrafficDecision.class, new TrafficDecision(
                 TrafficDecisionType.REJECT, "rush", 0, Duration.ofSeconds(1), "RATE_LIMITED"));
+        assertThrows(IllegalArgumentException.class, () -> new TrafficDecision(
+                TrafficDecisionType.ALLOW, "rush", 0, Duration.ofSeconds(1), "ALLOWED"));
+        assertThrows(IllegalArgumentException.class, () -> new TrafficDecision(
+                TrafficDecisionType.REJECT, "rush", 0, null, "RATE_LIMITED"));
     }
 
     @Test
@@ -152,26 +238,78 @@ class DomainModelsTest {
         assertThrows(IllegalArgumentException.class, () -> new RetryPolicy(
                 2, Set.of(HttpMethod.POST), Set.of(503), Set.of(), Duration.ofMillis(10), Duration.ZERO,
                 Duration.ofSeconds(1)));
+        assertDoesNotThrow(() -> new RetryPolicy(
+                2, Set.of(HttpMethod.POST), Set.of(503), Set.of(), Duration.ofMillis(10), Duration.ZERO,
+                Duration.ofSeconds(1), true, true));
+        assertThrows(IllegalArgumentException.class, () -> new RetryPolicy(
+                2, Set.of(HttpMethod.POST), Set.of(503), Set.of(), Duration.ofMillis(10), Duration.ZERO,
+                Duration.ofSeconds(1), true, false));
+        assertThrows(IllegalArgumentException.class, () -> new RetryPolicy(
+                2, Set.of(HttpMethod.POST), Set.of(503), Set.of(), Duration.ofMillis(10), Duration.ZERO,
+                Duration.ofSeconds(1), false, true));
         assertThrows(IllegalArgumentException.class, () -> new CanaryPolicy(
                 "canary", true, 10_001, Set.of(), Set.of(), Set.of(), List.of(CanaryHashKey.SUBJECT), "salt-v1",
                 target("stable"), target("canary"), MissingIdentityAction.STABLE));
+        assertDoesNotThrow(() -> new CanaryPolicy(
+                "disabled", false, 0, Set.of(), Set.of(), Set.of(), List.of(CanaryHashKey.SUBJECT), "salt-v1",
+                target("stable"), target("canary"), MissingIdentityAction.STABLE));
+        assertDoesNotThrow(() -> new CanaryPolicy(
+                "full", true, 10_000, Set.of(), Set.of(), Set.of(), List.of(CanaryHashKey.SUBJECT), "salt-v1",
+                target("stable"), target("canary"), MissingIdentityAction.STABLE));
+        assertThrows(IllegalArgumentException.class, () -> new CanaryPolicy(
+                "disabled", false, 1, Set.of(), Set.of(), Set.of(), List.of(CanaryHashKey.SUBJECT), "salt-v1",
+                target("stable"), target("canary"), MissingIdentityAction.STABLE));
+        assertThrows(IllegalArgumentException.class, () -> new CanaryPolicy(
+                "negative", true, -1, Set.of(), Set.of(), Set.of(), List.of(CanaryHashKey.SUBJECT), "salt-v1",
+                target("stable"), target("canary"), MissingIdentityAction.STABLE));
+
+        Set<String> whitelistSubjects = new HashSet<>(Set.of("subject-1"));
+        List<CanaryHashKey> hashKeys = new ArrayList<>(List.of(CanaryHashKey.SUBJECT));
+        CanaryPolicy immutablePolicy = new CanaryPolicy(
+                "immutable", true, 1, whitelistSubjects, Set.of(), Set.of(), hashKeys, "salt-v1",
+                target("stable"), target("canary"), MissingIdentityAction.STABLE);
+        whitelistSubjects.add("subject-2");
+        hashKeys.add(CanaryHashKey.DEVICE);
+        assertEquals(Set.of("subject-1"), immutablePolicy.whitelistSubjects());
+        assertEquals(List.of(CanaryHashKey.SUBJECT), immutablePolicy.hashKeyPriority());
+        assertThrows(UnsupportedOperationException.class, () -> immutablePolicy.whitelistSubjects().clear());
+        assertThrows(UnsupportedOperationException.class, () -> immutablePolicy.hashKeyPriority().clear());
 
         Map<String, String> attributes = new HashMap<>();
         attributes.put("secret", "do-not-publish");
+        attributes.put("authorization", "Bearer raw-token");
+        attributes.put("safe", "published");
         GatewayAuditEvent event = new GatewayAuditEvent("event", NOW, "trace", "request", "route",
                 AuditEventType.SIGNATURE_FAILED, AuditDecisionCode.INVALID_SIGNATURE, "subject-hash", "ip-hash",
                 "channel", 403, 0, "v1", attributes);
         attributes.put("safe", "mutable-source");
 
         assertEquals("[REDACTED]", event.safeAttributes().get("secret"));
-        assertFalse(event.safeAttributes().containsKey("safe"));
+        assertEquals("[REDACTED]", event.safeAttributes().get("authorization"));
+        assertEquals("published", event.safeAttributes().get("safe"));
         assertThrows(UnsupportedOperationException.class, () -> event.safeAttributes().put("x", "y"));
+        assertFalse(event.toString().contains("do-not-publish"));
+        assertFalse(new com.damai.gateway.domain.traffic.TrafficIdentity(
+                "route", "channel", "principal-secret", "device-secret", "192.0.2.1", "fingerprint-secret")
+                .toString().contains("principal-secret"));
+        assertFalse(new com.damai.gateway.domain.traffic.TrafficIdentity(
+                "route", "channel", "principal-secret", "device-secret", "192.0.2.1", "fingerprint-secret")
+                .toString().contains("192.0.2.1"));
     }
 
     private static GatewayRoutePolicy route() {
-        return new GatewayRoutePolicy("route", URI.create("lb://items"), 10, List.of("/items/**"),
-                new HashSet<>(Set.of(HttpMethod.GET)), 0, "public", null, "default", null,
+        return route("route", null, null);
+    }
+
+    private static GatewayRoutePolicy route(String routeId, String trafficRef, String canaryRef) {
+        return new GatewayRoutePolicy(routeId, URI.create("lb://items"), 10, List.of("/items/**"),
+                new HashSet<>(Set.of(HttpMethod.GET)), 0, "public", trafficRef, "default", canaryRef,
                 new ProtocolPolicy(), new LegacyCompatibility());
+    }
+
+    private static GatewayRoutePolicy routeWithUri(URI uri) {
+        return new GatewayRoutePolicy("route", uri, 10, List.of("/items/**"), Set.of(HttpMethod.GET), 0,
+                "public", null, "default", null, new ProtocolPolicy(), new LegacyCompatibility());
     }
 
     private static ResiliencePolicy resiliencePolicy() {
@@ -179,6 +317,24 @@ class DomainModelsTest {
                 new CircuitBreakerPolicy(10, 5000, Duration.ofMillis(500), Duration.ofSeconds(5)),
                 new RetryPolicy(1, Set.of(HttpMethod.GET), Set.of(502), Set.of(), Duration.ZERO, Duration.ZERO,
                         Duration.ofSeconds(2)), FallbackMode.PROBLEM_DETAIL, null);
+    }
+
+    private static com.damai.gateway.domain.traffic.TrafficPolicy trafficPolicy() {
+        return new com.damai.gateway.domain.traffic.TrafficPolicy("traffic", List.of(TrafficDimension.ROUTE),
+                new TokenBucket(10, 10, 1), List.of(), MissingKeyAction.DENY,
+                BackendFailureMode.FAIL_CLOSED, new LocalConcurrencyPolicy(1, Duration.ZERO, 0));
+    }
+
+    private static CanaryPolicy canaryPolicy() {
+        return new CanaryPolicy("canary", true, 100, Set.of(), Set.of(), Set.of(),
+                List.of(CanaryHashKey.SUBJECT), "salt-v1", target("stable"), target("canary"),
+                MissingIdentityAction.STABLE);
+    }
+
+    private static SecurityPolicy securityPolicy(EncryptionMode responseEncryptionMode) {
+        return new SecurityPolicy(AuthenticationMode.PUBLIC, Set.of(), Set.of(), Set.of(),
+                com.damai.gateway.domain.access.SignatureMode.NONE, false, EncryptionMode.NONE,
+                responseEncryptionMode, false, com.damai.gateway.domain.access.SecurityFailureMode.DENY);
     }
 
     private static ReleaseTarget target(String service) {

@@ -1,10 +1,9 @@
 package com.damai.gateway.application.port.out;
 
-import java.util.Arrays;
 import java.util.Objects;
 
 /**
- * 短生命周期敏感字节材料；只允许防御复制读取，文本表示固定脱敏。
+ * 短生命周期敏感字节材料；只允许防御复制读取，文本表示固定脱敏，不提供内容值语义。
  */
 public final class SecretMaterial {
 
@@ -43,32 +42,5 @@ public final class SecretMaterial {
     @Override
     public String toString() {
         return "SecretMaterial[[REDACTED]]";
-    }
-
-    /**
-     * 按字节值比较材料，便于端口契约测试且不改变文本脱敏规则。
-     *
-     * @param other 待比较对象
-     * @return 内容相等时为 true
-     */
-    @Override
-    public boolean equals(Object other) {
-        if (this == other) {
-            return true;
-        }
-        if (!(other instanceof SecretMaterial that)) {
-            return false;
-        }
-        return Arrays.equals(bytes, that.bytes);
-    }
-
-    /**
-     * 返回材料内容哈希；该哈希仅供值语义使用，不应当替代安全摘要。
-     *
-     * @return 内容哈希
-     */
-    @Override
-    public int hashCode() {
-        return Arrays.hashCode(bytes);
     }
 }
