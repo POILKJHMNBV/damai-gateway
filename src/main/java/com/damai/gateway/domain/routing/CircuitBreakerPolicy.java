@@ -1,6 +1,7 @@
 package com.damai.gateway.domain.routing;
 
 import com.damai.gateway.domain.DomainValidation;
+import com.damai.gateway.domain.DomainLimits;
 
 import java.time.Duration;
 
@@ -20,11 +21,14 @@ public record CircuitBreakerPolicy(
 
     /** 创建熔断策略并校验窗口、失败率及时间范围。 */
     public CircuitBreakerPolicy {
-        slidingWindow = (int) DomainValidation.positive("slidingWindow", slidingWindow);
+        slidingWindow = DomainValidation.boundedInt(
+                "slidingWindow", slidingWindow, 1, DomainLimits.MAX_CIRCUIT_SLIDING_WINDOW);
         if (failureThresholdBasisPoints < 0 || failureThresholdBasisPoints > 10_000) {
             throw new IllegalArgumentException("failureThresholdBasisPoints must be 0..10000");
         }
-        slowCallThreshold = DomainValidation.duration("slowCallThreshold", slowCallThreshold, false);
-        openDuration = DomainValidation.duration("openDuration", openDuration, false);
+        slowCallThreshold = DomainValidation.boundedDuration(
+                "slowCallThreshold", slowCallThreshold, false, DomainLimits.MAX_RESPONSE_TIMEOUT);
+        openDuration = DomainValidation.boundedDuration(
+                "openDuration", openDuration, false, DomainLimits.MAX_RESPONSE_TIMEOUT);
     }
 }

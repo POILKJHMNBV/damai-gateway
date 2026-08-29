@@ -46,9 +46,12 @@ $speckit-implement
 
 ### Phase 2 remediation contract
 
-Phase 2 已完成。T011、T017、T018、T021 的契约要求是：策略校验端口接收有界原始 JSON 候选，返回按 path/code/message 排序的全部违规；只有无违规候选才构造 `RoutePolicyBundle`。外部 contract 与领域字段必须一致：`LegacyCompatibility` 只有错误包装、身份 Header、HTTP 200 三个兼容字段，加密只从 `SecurityPolicy` 的 request/response 字段读取。后续路由 schema/runtime 实现从 T022 开始，按 tasks.md 明确任务执行。
+Phase 2 remediation 已完成。外部 raw JSON 完整通过 schema/语义/JCS/checksum 后才签发 `ValidatedRoutePolicyDocument`；其构造器与签发入口保持 package-private，内部 PUBLISH 只能消费该可信产物。持久化快照保留精确原始 JSON，发布原子提交有限历史/LKG/最高水位，回滚重校验且不降低水位。激活幂等 claim/reclaim 必须生成新 fencing token，complete/release 同时比较键、指纹和 token。`DomainLimits`、领域构造器与 schema 使用相同硬上限；审计主体/IP 使用版本化 HMAC-SHA-256 伪名；默认 profile 为 local，real-infra 只能显式激活。后续实现从 T022 开始。
 
-Bundle checksum 计算使用去掉顶层 checksum 的 RFC 8785/JCS UTF-8 canonical JSON（不注入 schema 默认值、保留数组顺序）并输出小写 SHA-256；输入本身必须已经是小写 64 位十六进制。版本使用严格 SemVer 2.0.0；正常发布必须高于历史最高版本，回滚命令不得携带 bundle，必须显式指定 checksum 匹配的 last-known-good，且不降低历史版本水位。
+Bundle checksum 计算使用去掉顶层 checksum 的 RFC 8785/JCS UTF-8 canonical JSON（不注入 schema 默认值、保留数组顺序）并输出小写 SHA-256；输入本身必须已经是小写 64 位十六进制。版本使用严格 SemVer 2.0.0 precedence，仅 build metadata 不同仍属于同一准入版本；回滚命令不得携带 candidate/bundle，必须显式指定 checksum 匹配的可信历史快照，且不降低历史版本水位。T022 的 Draft 2020-12 校验器必须显式开启 format assertion。
+
+Phase 3 应分五次执行并在每次门禁通过后停止：T022–T024；T025；T026–T027；
+T028–T029；T030–T032。不得在一个会话中默认跨入下一切片。
 
 ## 5. Required local commands
 

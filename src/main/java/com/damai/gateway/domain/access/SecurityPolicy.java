@@ -1,6 +1,7 @@
 package com.damai.gateway.domain.access;
 
 import com.damai.gateway.domain.DomainValidation;
+import com.damai.gateway.domain.DomainLimits;
 
 import java.util.Set;
 
@@ -39,6 +40,12 @@ public record SecurityPolicy(
         requiredScopes = copyTextSet("requiredScopes", requiredScopes);
         requiredRoles = copyTextSet("requiredRoles", requiredRoles);
         allowedChannels = copyTextSet("allowedChannels", allowedChannels);
+        DomainValidation.maximumSize(
+                "requiredScopes", requiredScopes.size(), DomainLimits.MAX_SMALL_COLLECTION_ENTRIES);
+        DomainValidation.maximumSize(
+                "requiredRoles", requiredRoles.size(), DomainLimits.MAX_SMALL_COLLECTION_ENTRIES);
+        DomainValidation.maximumSize(
+                "allowedChannels", allowedChannels.size(), DomainLimits.MAX_SMALL_COLLECTION_ENTRIES);
     }
 
     /** 复制并规范化策略文本集合，拒绝空白权限或渠道值。 */

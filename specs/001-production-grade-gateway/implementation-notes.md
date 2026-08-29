@@ -61,9 +61,9 @@ This section supersedes the earlier incomplete audit for the current working tre
 ## 2026-08-26 — Workstation real-infrastructure configuration
 
 - The repository owner explicitly requires the local-VM Nacos, Redis and Kafka addresses and development credentials to remain in tracked `application-real-infra.yml`; the temporary external `config/application.yml` approach was removed.
-- The tracked `application.yml` defaults to `real-infra` for direct Codex startup. Unit/context tests retain explicit `local`/`test` profiles so ordinary verification stays independent of external components.
+- The tracked `application.yml` now defaults to `local`; `real-infra` is explicit-only so ordinary startup and verification cannot accidentally connect to the repository owner's development VM components.
 - Both real-infrastructure test contexts disable Nacos service registration so verification does not publish a random-port gateway instance into the shared registry.
-- `mvn -B -ntp clean verify`: **PASS** after the final edits on 2026-08-26; 7 tests passed, and the ordinary context test explicitly used `local` despite the application default being `real-infra`.
+- `mvn -B -ntp clean verify`: **PASS** after the final edits on 2026-08-26; 7 tests passed, and the ordinary context test explicitly used `local`. The repository default was subsequently corrected to `local` by the Phase 3 admission remediation.
 - `mvn -B -ntp verify -Preal-infra`: **PASS** after the final edits on 2026-08-26; 4 integration tests passed. Nacos reachability/config listening, Redis temporary-key lifecycle and Kafka cluster metadata succeeded, and neither Spring test context registered a random-port gateway instance. Nacos `damai-gateway.yaml` remains empty, so connectivity is not evidence for policy loading or `lb://` forwarding.
 
 ## 2026-08-26 — T011–T016 domain model implementation
@@ -109,7 +109,7 @@ This section supersedes the earlier incomplete audit for the current working tre
 - 路由部分由 `RoutePolicyValidationUseCase` 和 `RoutePolicyActivationUseCase` 分离校验与激活，并使用 `ValidateRoutePolicyCommand`、`ActivateRoutePolicyCommand`、`ValidationResult`、`PolicyViolation`、`RoutePolicyActivationResult` 和 `IdempotencyKey` 表达输入输出。
 - 访问、流量、灰度、审计分别使用 `AccessEvaluationUseCase`、`TrafficEvaluationUseCase`、`CanarySelectionUseCase`、`AuditRecordingUseCase`；六个入站用例接口全部位于 `application.port.in` 对应业务能力包。
 - 19 个 command/query/result/枚举/用例值对象按业务能力位于 `application.port.in.routing`、`access`、`traffic`、`release`、`audit`；`application.service` 仅保留 `package-info.java`，未引入 ServiceImpl、Manager 或固定值空实现。
-- T017 的 8 个出站端口继续位于 `application.port.out`，入站 Command、Query、Result 未混入出站端口。
+- T017 当前的 9 个出站端口位于 `application.port.out`，入站 Command、Query、Result 未混入出站端口。
 - 输入输出 record 在构造时拒绝空引用、空文本、无效幂等标识和 `valid`/违规列表不一致的结果；集合使用不可变副本，幂等标识和敏感材料的文本输出脱敏。
 
 ### Test evidence
@@ -185,7 +185,7 @@ This section supersedes the earlier incomplete audit for the current working tre
 - `route-policy.schema.json`、`RoutePolicyBundle` 和 `LegacyCompatibility` 对齐字段；`LegacyCompatibility` 仅有 `legacyErrorEnvelope`、`legacyIdentityHeaders`、`forceHttp200Errors`。加密唯一来自 `SecurityPolicy.requestEncryptionMode` 和 `responseEncryptionMode`，删除 `legacyEncryption` 来源。
 - `ProtocolPolicy.responseCacheEnabled` 与 JSON 同名；schema 的嵌套结构、`defaults`、韧性/流量/灰度字段与领域模型保持一致。JSON 的 `*Millis` 在适配器边界转换为领域 `Duration`。
 - `RoutePolicyCandidate` 在应用入站边界承载有界原始 JSON；`ValidationResult` 允许版本/checksum 尚不可读，并按 path/code/message 稳定排序而不丢弃违规项。T022 仍负责后续实际 schema validator。
-- `RoutePolicySource` 同步改为只返回原始 JSON 文本，由应用入站边界包装为 `RoutePolicyCandidate`；`RuntimeSnapshotStore` 仍只接受已验证 `RoutePolicyBundle`，因此配置来源不能绕过 schema/语义校验直接进入运行时。
+- `RoutePolicySource` 同步改为只返回原始 JSON 文本，由应用入站边界包装为 `RoutePolicyCandidate`；校验用例完成全量校验后签发 `ValidatedRoutePolicyDocument`，激活命令只消费该可信产物。`RuntimeSnapshotStore` 保存精确原始 JSON，正常发布原子提交有限历史/LKG/最高水位，回滚不降低水位，因此配置来源和进程内调用方都不能绕过校验直接进入运行时。
 - `SecretMaterial` 实现 `AutoCloseable`，`destroy()`/`close()` 幂等清零，销毁后 `copy()` 拒绝读取；测试覆盖防御复制、生命周期和重复销毁。
 - specs 全部明确 checksum canonicalization、SemVer 2.0.0 precedence、正常发布的历史最高版本门槛和显式 last-known-good 回滚语义。
 
@@ -193,3 +193,60 @@ This section supersedes the earlier incomplete audit for the current working tre
 
 - `mvn -B -ntp test`: **PASS**；29 个普通测试无失败、错误或跳过。
 - `mvn -B -ntp clean verify`: **PASS**；29 个普通测试无失败、错误或跳过，Java 17 release 编译、Spotless 和 SpotBugs 均通过；T022 及之后任务保持未勾选。
+
+## 2026-08-28 — Phase 2 admission remediation
+
+本次继续修正 T014、T016、T017、T018、T021 的 Phase 2 契约，不实施 T022+：
+
+- 删除未获隐私评审的匿名流量指纹，成功/降级放行决定禁止携带 `retryAfter`。
+- 审计和访问属性由键名猜测脱敏改为各自显式安全键 allowlist。
+- 外部 PUBLISH 使用有界 raw JSON，校验用例签发可信文档后才允许激活；激活拒绝结果允许 version/checksum 不可读，成功、回滚和幂等未变化必须返回完整元数据。
+- 快照端口保存精确原始 JSON，正常发布原子提交有限历史/LKG/最高水位，回滚不降低水位；新增带有限租约、TTL 和条目上限的激活幂等端口。
+- JaCoCo 从仅生成报告改为在普通 `verify` 强制生产代码行覆盖率不低于 85%；安全关键分支 95% 保留为相关安全 slice 和最终发布门禁。
+- specs 与管理 API 契约同步 raw 激活、SemVer build metadata 等价 precedence、异步 operation status、Problem Details violation path 和 Draft 2020-12 format assertion 要求。
+
+最终验证证据在本次整改完成后补充；T022 及之后任务保持未勾选。
+
+## 2026-08-28 — Phase 2 contract remediation: T016, T017, T018, T021 reopened
+
+本次只重新打开并收口用户指定的 T016、T017、T018、T021；T022 及后续任务没有实施，
+没有创建任何基础设施 adapter、提交、push 或运行 `$speckit-converge`。
+
+- 新增 `ValidatedRoutePolicyDocument`，由校验边界签发并绑定有界原始 JSON、不可变
+  `RoutePolicyBundle`、独立已验证 version/checksum；`ActivateRoutePolicyCommand` 的
+  PUBLISH 只能接收该类型，普通 bundle 不能直接进入激活。
+- `RoutePolicyValidationUseCase` 增加完整校验后签发可信文档的契约；公开
+  `ValidationResult` 仍只暴露安全摘要和排序后的违规项。`RuntimeSnapshotStore` 继续
+  只读写原始文档，不允许从 bundle 反向序列化，回滚必须重新校验并重新签发。
+- `PolicyActivationIdempotencyStore` 使用纯 Java 异步端口和有限策略表达并发单 owner、
+  同载荷重放、异载荷冲突、完成 TTL、租约、容量、重启恢复和无副作用失败释放；新增
+  契约测试覆盖并发和幂等键冲突。审计 safeAttributes 保持显式白名单并拒绝未知键。
+- `mvn -B -ntp test`：40 个普通测试通过；最终 `clean verify` 在本次改动完成后执行。
+
+## 2026-08-28 — Phase 3 admission gate remediation
+
+本次仅重新打开 T007、T011、T015、T016、T017、T018、T021，不实施 T022+，
+不创建 adapter，不 commit、不 push：
+
+- `ValidatedRoutePolicyDocument.issueFromValidator` 收窄为 package-private，并以反射契约
+  测试防止其重新暴露为 public/protected。
+- 激活 claim 增加不可伪造语义的 `ActivationClaimToken`；每次 claim/reclaim 使用新 token，
+  complete/release 原子校验 token，契约测试证明旧 owner 在租约过期后不能修改新 owner。
+- 新增 `DomainLimits` 并把路由/策略数量、路径、body、timeout、retry、circuit、token/quota、
+  bulkhead、灰度白名单和 metadata 的硬上限同步到领域模型与 route-policy schema；URI
+  schema 增加 format，领域拒绝 user-info/query/fragment。
+- `GatewayAuditEvent` 的 subject/IP 改为 `PseudonymousIdentifier`，只接受带 keyVersion 的
+  HMAC-SHA-256 摘要，所有诊断文本继续脱敏。
+- `application.yml` 默认 profile 从 real-infra 改为 local；新增契约测试保证 real-infra
+  只能显式激活。specs 同步补齐 FR-037 审计 task 覆盖及异步 operation 的 lease、TTL、
+  capacity、restart、reconciliation 和 expiry 语义。
+
+### Final validation evidence
+
+- `mvn -B -ntp test`: **PASS**，44 个测试，0 failure/error/skipped。
+- `mvn -B -ntp clean verify`: **PASS** on 2026-08-28，Java 17/Maven Enforcer、44 个测试、
+  JaCoCo、Spotless 和 SpotBugs 全部通过；SpotBugs 0 bug/error。
+- JaCoCo production aggregate: line **767/864 (88.77%)**，超过 85% 门禁；branch
+  **395/544 (72.61%)**，安全功能的 95% 分支门禁仍按后续相应 slice 增量执行。
+- `git diff --check` 无 whitespace error（仅 Windows checkout 的 LF→CRLF 提示）；
+  `route-policy.schema.json` 可成功解析。工作树原有未提交/未跟踪改动均保留。

@@ -1,6 +1,7 @@
 package com.damai.gateway.domain.release;
 
 import com.damai.gateway.domain.DomainValidation;
+import com.damai.gateway.domain.DomainLimits;
 
 import java.util.List;
 import java.util.Set;
@@ -42,10 +43,21 @@ public record CanaryPolicy(
         whitelistSubjects = textSet("whitelistSubjects", whitelistSubjects);
         whitelistDevices = textSet("whitelistDevices", whitelistDevices);
         whitelistChannels = textSet("whitelistChannels", whitelistChannels);
+        DomainValidation.maximumSize(
+                "whitelistSubjects", whitelistSubjects.size(), DomainLimits.MAX_CANARY_WHITELIST_ENTRIES);
+        DomainValidation.maximumSize(
+                "whitelistDevices", whitelistDevices.size(), DomainLimits.MAX_CANARY_WHITELIST_ENTRIES);
+        DomainValidation.maximumSize(
+                "whitelistChannels", whitelistChannels.size(), DomainLimits.MAX_CANARY_WHITELIST_ENTRIES);
         hashKeyPriority = DomainValidation.immutableList("hashKeyPriority", hashKeyPriority);
         if (hashKeyPriority.isEmpty() || hashKeyPriority.stream().anyMatch(key -> key == null)) {
             throw new IllegalArgumentException("hashKeyPriority must not be empty");
         }
+        if (new java.util.HashSet<>(hashKeyPriority).size() != hashKeyPriority.size()) {
+            throw new IllegalArgumentException("hashKeyPriority must be unique");
+        }
+        DomainValidation.maximumSize(
+                "hashKeyPriority", hashKeyPriority.size(), CanaryHashKey.values().length);
         stableSaltVersion = DomainValidation.requiredText("stableSaltVersion", stableSaltVersion);
         if (stableTarget == null || canaryTarget == null || missingIdentityAction == null) {
             throw new IllegalArgumentException("canary targets and missing identity action are required");

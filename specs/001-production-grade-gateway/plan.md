@@ -40,6 +40,7 @@ SNAPSHOT、手工覆盖不兼容大版本或关闭 compatibility verifier 来绕
 - Incremental phase completion; each coherent task slice runs `mvn -B -ntp clean verify`.
 - Domain remains framework-free.
 - Production readiness requires load/failure/deployment evidence, not only unit tests.
+- JaCoCo `check` 在普通 verify 中强制生产代码行覆盖率不低于 85%；安全关键分支 95% 在对应功能 slice 和最终发布门禁增量核验。
 
 ## 4. Architecture
 
@@ -137,9 +138,9 @@ Filter 顺序必须用常量和架构测试固定：
 - 使用 `RoutePolicyBundle` 作为控制面输入，不直接把任意 Nacos 文本映射为在线 RouteDefinition。
 - 校验分为：JSON Schema、字段、引用、路由冲突、危险 URI、协议冲突、安全默认、重试安全和性能限制。
 - 外部 JSON contract 与领域模型一一对应：JSON 的 `*Millis` 映射为领域 `Duration`；`LegacyCompatibility` 只承载 `legacyErrorEnvelope`、`legacyIdentityHeaders`、`forceHttp200Errors`，加密只从 `SecurityPolicy` 的 request/response 两个方向读取。
-- 校验入站端口接收有界原始 JSON 候选，schema/语义校验收集全部违规并按 path/code/message 排序后，才构造 `RoutePolicyBundle`。
+- 校验入站端口接收有界原始 JSON 候选，完整执行 schema、语义和 JCS/checksum 校验并按 path/code/message 收集全部违规；无违规时只由校验边界签发 `ValidatedRoutePolicyDocument`，PUBLISH 命令只能携带该产物，不能携带普通 `RoutePolicyBundle`。
 - checksum 使用去除顶层 checksum 后的 RFC 8785/JCS UTF-8 canonical JSON；不物化 schema 默认值，数组顺序保留，摘要为小写 SHA-256。
-- 版本使用 SemVer 2.0.0；正常发布必须高于历史最高版本，相同版本仅同 checksum 幂等；回滚必须显式指定匹配的 last-known-good 快照且不降低历史版本水位。
+- 版本使用 SemVer 2.0.0 precedence；正常发布必须高于历史最高 precedence，precedence 相等（含仅 build metadata 不同）时只有同 checksum 才幂等；回滚必须显式指定匹配的 last-known-good 快照且不降低历史版本水位。
 - 校验成功后构造不可变 `GatewayRuntimeSnapshot`，使用 `AtomicReference` 原子切换。
 - 每个请求在开始时固定 snapshot version，避免处理中途策略变化。
 - 保存最近有效快照到本地文件，带 checksum；启动时 Nacos 不可用可加载快照。
@@ -149,14 +150,32 @@ Filter 顺序必须用常量和架构测试固定：
 
 Phase 2 已完成。严格 SemVer 2.0.0 由领域值对象和 schema 共同执行，数字
 prerelease 标识（例如 `01`）拒绝；checksum 只能是输入本身的小写 64 位 SHA-256
-十六进制，不做大小写修正。`PUBLISH` 与 `ROLLBACK` 使用互斥命令形状：后者只含
-目标 version、checksum 和幂等键，应用必须从 `RuntimeSnapshotStore` 精确加载并
-重新校验后激活。`ReleaseTarget.versionLabel` 可选，traffic/canary map key 必须
+十六进制，不做大小写修正。外部 PUBLISH 请求携带有界原始 JSON，完整校验后签发
+`ValidatedRoutePolicyDocument`；内部 `ActivateRoutePolicyCommand` 的 PUBLISH 只携带
+该可信产物。ROLLBACK 只含目标 version、checksum 和幂等键，应用必须从
+`RuntimeSnapshotStore` 精确加载原始 JSON 并走同一校验管线后激活。
+`ReleaseTarget.versionLabel` 可选，traffic/canary map key 必须
 等于对象内部 `policyId`，CONNECT/TRACE 无批准的内部场景而默认拒绝。
 
 `RuntimeSnapshotStore` 仅定义纯 Java `CompletionStage` 端口：加载 LKG、按
-version+checksum 精确加载历史、按显式正数上限保存历史、读取/保存历史最高已接受
-版本；保存水位必须原子拒绝降级。本阶段不实现任何 adapter。
+version+checksum 精确加载保留原貌的历史 JSON、以单一原子操作提交有限历史/LKG/
+最高水位，以及提交不降低水位的显式回滚；它不接收或反序列化 `RoutePolicyBundle`。
+`PolicyActivationIdempotencyStore` 原子绑定幂等键与精确请求指纹，表达并发 claim、
+完成重放、载荷冲突与仅限无副作用失败的安全释放，并以有限租约、TTL 和条目上限约束
+状态。每次 claim/reclaim 返回新的 fencing token，complete/release 必须同时匹配键、
+指纹和 token，租约过期的旧 owner 不得覆盖新 owner。`ValidatedRoutePolicyDocument`
+的构造器和签发方法均保持包内可见。审计主体/IP 只使用版本化 HMAC-SHA-256 伪名
+值对象；`application.yml` 默认 local，real-infra 只允许显式激活。统一资源硬上限以
+spec 表、`DomainLimits` 和 schema 三方对齐。本阶段不实现任何 adapter。
+
+### 6.2 Phase 3 implementation slices
+
+Phase 3 按可独立验证的依赖切片推进，不跨片顺手实现：T022–T024 完成 schema format
+assertion、raw JSON 映射/语义和 JCS checksum；T025 完成 SemVer admission、带 fencing
+token 的幂等激活与单请求固定不可变快照；T026–T027 接入 Nacos 和本地来源并统一进入
+raw validation pipeline；T028–T029 完成原始快照原子持久化、LKG/回滚/水位和失败审计；
+T030–T032 最后生成显式 RouteDefinition、提供旧路径配置示例并完成 Phase 3 集成测试。
+每片均以 `mvn -B -ntp clean verify` 通过为停止条件。
 
 ## 7. Authentication and authorization
 
@@ -240,7 +259,7 @@ version+checksum 精确加载历史、按显式正数上限保存历史、读取
 
 ### Unit
 
-- SemVer 合法/非法向量与 precedence、checksum 64 字符大小写和空白边界、policy map key 对齐、CONNECT/TRACE 拒绝、PUBLISH/ROLLBACK 互斥载荷、ValidationResult 元数据不变量、RuntimeSnapshotStore 异步方法签名、canonical request、policy candidate 全量稳定违规排序、access decision、SecretMaterial 清零、rate key、canary hash、ProblemDetail。
+- SemVer 合法/非法向量、precedence 与 build metadata 等价准入、checksum 64 字符大小写和空白边界、policy map key 对齐、CONNECT/TRACE 拒绝、可信文档绑定与普通 bundle 绕过回归、PUBLISH trusted/ROLLBACK 互斥载荷、ValidationResult/ActivationResult 可选元数据不变量、RuntimeSnapshotStore 原子异步方法和原始文档恢复、激活幂等 claim 的并发/重放/冲突状态、canonical request、policy candidate 全量稳定违规排序、access decision、SecretMaterial 清零、rate key、canary hash、ProblemDetail。
 
 ### Architecture
 

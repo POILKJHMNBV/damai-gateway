@@ -34,8 +34,8 @@ public record TrafficDecision(
         }
         decisionCode = DomainValidation.requiredText("decisionCode", decisionCode);
         // Retry-After 只描述拒绝后的恢复时间，正常放行时携带会误导客户端。
-        if (decision == TrafficDecisionType.ALLOW && retryAfter != null) {
-            throw new IllegalArgumentException("allow decision must not carry retryAfter");
+        if (decision != TrafficDecisionType.REJECT && retryAfter != null) {
+            throw new IllegalArgumentException("only reject decisions may carry retryAfter");
         }
         if (decision == TrafficDecisionType.REJECT && retryAfter == null) {
             throw new IllegalArgumentException("reject decision requires retryAfter");

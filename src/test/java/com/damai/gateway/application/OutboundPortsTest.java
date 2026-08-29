@@ -6,12 +6,26 @@ import com.tngtech.archunit.core.importer.ImportOption;
 import com.tngtech.archunit.lang.ArchRule;
 import org.junit.jupiter.api.Test;
 
-import com.damai.gateway.domain.routing.RoutePolicyBundle;
+import com.damai.gateway.application.port.out.ActivationClaimResult;
+import com.damai.gateway.application.port.out.ActivationClaimStatus;
+import com.damai.gateway.application.port.out.ActivationClaimToken;
+import com.damai.gateway.application.port.out.ActivationIdempotencyPolicy;
+import com.damai.gateway.application.port.out.ActivationIdempotencyKey;
+import com.damai.gateway.application.port.out.ActivationOperationFingerprint;
+import com.damai.gateway.application.port.out.PolicyActivationIdempotencyStore;
 import com.damai.gateway.application.port.out.RuntimeSnapshotStore;
+import com.damai.gateway.application.port.out.StoredActivationResult;
+import com.damai.gateway.application.port.out.StoredRoutePolicyDocument;
 
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Optional;
 import java.util.concurrent.CompletionStage;
 
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /** 应用出站端口的契约测试，确保外部运行时类型不会穿透应用边界。 */
 class OutboundPortsTest {
@@ -37,18 +51,116 @@ class OutboundPortsTest {
     }
 
     @Test
-    void runtimeSnapshotPortExpressesBoundedHistoryExactLookupAndMonotonicWatermark() throws Exception {
+    void runtimeSnapshotPortPreservesRawDocumentsAndUsesAtomicCommits() throws Exception {
         assertStage("loadLastKnownGood");
         assertStage("loadHistoricalSnapshot", String.class, String.class);
-        assertStage("saveLastKnownGood", RoutePolicyBundle.class);
-        assertStage("saveHistoricalSnapshot", RoutePolicyBundle.class, int.class);
+        assertStage("commitPublication", StoredRoutePolicyDocument.class, int.class);
+        assertStage("commitRollback", StoredRoutePolicyDocument.class);
         assertStage("loadHighestAcceptedVersion");
-        assertStage("saveHighestAcceptedVersion", String.class);
+    }
+
+    @Test
+    void idempotencyPortExpressesClaimCompletionAndSafeRetryRelease() throws Exception {
+        assertIdempotencyStage("claim", ActivationIdempotencyKey.class, ActivationOperationFingerprint.class, ActivationIdempotencyPolicy.class);
+        assertIdempotencyStage(
+                "complete", ActivationIdempotencyKey.class, ActivationOperationFingerprint.class,
+                ActivationClaimToken.class, StoredActivationResult.class, ActivationIdempotencyPolicy.class);
+        assertIdempotencyStage(
+                "release", ActivationIdempotencyKey.class, ActivationOperationFingerprint.class, ActivationClaimToken.class);
+    }
+
+    @Test
+    void idempotencyPolicyAndClaimContractKeepStateBounded() {
+        assertEquals("operation-key", new ActivationIdempotencyKey(" operation-key ").value());
+        assertThrows(IllegalArgumentException.class, () -> new ActivationIdempotencyKey("short"));
+        assertEquals("a".repeat(64), new ActivationOperationFingerprint("a".repeat(64)).value());
+        assertThrows(IllegalArgumentException.class,
+                () -> new ActivationOperationFingerprint("A".repeat(64)));
+        assertThrows(IllegalArgumentException.class,
+                () -> new ActivationIdempotencyPolicy(Duration.ZERO, Duration.ofMinutes(1), 10));
+        assertThrows(IllegalArgumentException.class,
+                () -> new ActivationIdempotencyPolicy(Duration.ofMinutes(1), Duration.ofDays(8), 10));
+        assertThrows(IllegalArgumentException.class,
+                () -> new ActivationIdempotencyPolicy(Duration.ofMinutes(1), Duration.ofMinutes(1), 0));
+        assertThrows(IllegalArgumentException.class,
+                () -> new ActivationIdempotencyPolicy(Duration.ofMinutes(1), Duration.ofMinutes(1), 100_001));
+
+        StoredActivationResult stored = new StoredActivationResult(
+                "ACTIVATED", "1.0.0", "b".repeat(64), "POLICY_ACTIVATED",
+                Instant.parse("2026-08-28T00:00:00Z"));
+        ActivationClaimToken token = new ActivationClaimToken("claim-token-00000001");
+        ActivationClaimResult claimed = new ActivationClaimResult(
+                ActivationClaimStatus.CLAIMED, Optional.of(token), Optional.empty());
+        ActivationClaimResult inProgress = new ActivationClaimResult(
+                ActivationClaimStatus.IN_PROGRESS, Optional.empty(), Optional.empty());
+        ActivationClaimResult conflict = new ActivationClaimResult(
+                ActivationClaimStatus.CONFLICT, Optional.empty(), Optional.empty());
+        assertEquals(token, claimed.claimToken().orElseThrow());
+        assertEquals(ActivationClaimStatus.IN_PROGRESS, inProgress.status());
+        assertEquals(ActivationClaimStatus.CONFLICT, conflict.status());
+        assertEquals("ACTIVATED", stored.outcome());
+    }
+
+    @Test
+    void storedSnapshotPreservesExactRawDocumentWithinBoundedSize() {
+        String checksum = "a".repeat(64);
+        String rawJson = "{\n  \"version\": \"1.0.0\", \"checksum\": \"" + checksum + "\"\n}";
+        StoredRoutePolicyDocument document = new StoredRoutePolicyDocument("1.0.0", checksum, rawJson);
+
+        assertEquals(rawJson, document.rawJson());
+        assertFalse(document.toString().contains(rawJson));
+        assertThrows(IllegalArgumentException.class,
+                () -> new StoredRoutePolicyDocument("1.0.0", checksum, " "));
+        assertThrows(IllegalArgumentException.class,
+                () -> new StoredRoutePolicyDocument("1.0.0", "A".repeat(64), "{}"));
+        assertThrows(IllegalArgumentException.class,
+                () -> new StoredRoutePolicyDocument(
+                        "1.0.0", checksum, "中".repeat(StoredRoutePolicyDocument.MAX_UTF8_BYTES)));
+        assertEquals(3, StoredRoutePolicyDocument.class.getRecordComponents().length);
+        assertFalse(java.util.Arrays.stream(StoredRoutePolicyDocument.class.getRecordComponents())
+                .anyMatch(component -> component.getType().getName()
+                        .equals("com.damai.gateway.domain.routing.RoutePolicyBundle")));
+    }
+
+    @Test
+    void activationClaimCarriesStoredResultOnlyForCompletedReplay() {
+        StoredActivationResult stored = new StoredActivationResult(
+                "ACTIVATED", "1.0.0", "b".repeat(64), "POLICY_ACTIVATED",
+                Instant.parse("2026-08-28T00:00:00Z"));
+
+        ActivationClaimToken token = new ActivationClaimToken("claim-token-00000001");
+        ActivationClaimResult claimed = new ActivationClaimResult(
+                ActivationClaimStatus.CLAIMED, Optional.of(token), Optional.empty());
+        ActivationClaimResult completed = new ActivationClaimResult(
+                ActivationClaimStatus.COMPLETED, Optional.empty(), Optional.of(stored));
+
+        assertEquals(ActivationClaimStatus.CLAIMED, claimed.status());
+        assertEquals(stored, completed.completedResult().orElseThrow());
+        assertThrows(IllegalArgumentException.class,
+                () -> new ActivationClaimResult(
+                        ActivationClaimStatus.COMPLETED, Optional.empty(), Optional.empty()));
+        assertThrows(IllegalArgumentException.class,
+                () -> new ActivationClaimResult(
+                        ActivationClaimStatus.CONFLICT, Optional.empty(), Optional.of(stored)));
+        assertThrows(IllegalArgumentException.class,
+                () -> new ActivationClaimResult(null, Optional.empty(), Optional.empty()));
+        assertThrows(IllegalArgumentException.class,
+                () -> new ActivationClaimResult(
+                        ActivationClaimStatus.IN_PROGRESS, Optional.of(token), Optional.empty()));
+        assertThrows(IllegalArgumentException.class,
+                () -> new StoredActivationResult("ACTIVATED", "1.0.0", " ", "CODE",
+                        Instant.parse("2026-08-28T00:00:00Z")));
     }
 
     /** 端口契约只允许异步完成信号，避免 adapter 把阻塞存储暴露到应用层。 */
     private static void assertStage(String name, Class<?>... parameterTypes) throws Exception {
         java.lang.reflect.Method method = RuntimeSnapshotStore.class.getMethod(name, parameterTypes);
+        org.junit.jupiter.api.Assertions.assertEquals(CompletionStage.class, method.getReturnType());
+    }
+
+    /** 幂等端口也必须只通过异步完成信号暴露状态。 */
+    private static void assertIdempotencyStage(String name, Class<?>... parameterTypes) throws Exception {
+        java.lang.reflect.Method method = PolicyActivationIdempotencyStore.class.getMethod(name, parameterTypes);
         org.junit.jupiter.api.Assertions.assertEquals(CompletionStage.class, method.getReturnType());
     }
 }

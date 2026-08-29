@@ -8,16 +8,17 @@ import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
-/** 领域 record 共享的小型无依赖校验工具，统一执行规范化、防御复制与敏感属性脱敏。 */
+/** 领域 record 共享的小型无依赖校验工具，统一执行规范化、防御复制与安全属性白名单校验。 */
 public final class DomainValidation {
 
     /** 领域层接受的 HTTP 方法格式，仅允许大写英文字母。 */
     private static final Pattern HTTP_METHOD = Pattern.compile("[A-Z]+");
     /** Bundle 校验和必须是小写十六进制 SHA-256 文本。 */
     private static final Pattern SHA256_CHECKSUM = Pattern.compile("^[a-f0-9]{64}$");
-    /** 命中后必须遮盖属性值的敏感键片段，比较时不区分大小写。 */
-    private static final Set<String> SENSITIVE_KEY_PARTS = Set.of(
-            "authorization", "body", "cookie", "key", "nonce", "password", "secret", "signature", "token");
+    /** 单个领域结果最多携带的安全属性数量，防止审计或拒绝链路产生无界载荷。 */
+    private static final int MAX_SAFE_ATTRIBUTES = 16;
+    /** 单个安全属性值的最大字符数。 */
+    private static final int MAX_SAFE_ATTRIBUTE_VALUE_LENGTH = 256;
 
     /** 工具类不允许实例化。 */
     private DomainValidation() {}
@@ -139,22 +140,64 @@ public final class DomainValidation {
         return value;
     }
 
-    /** 防御复制属性，并遮盖可能携带秘密或原始请求数据的属性值。 */
-    public static Map<String, String> sanitizedAttributes(Map<String, String> attributes) {
+    /** 校验持续时间满足正数/非负规则且不超过统一硬上限。 */
+    public static Duration boundedDuration(
+            String field, Duration value, boolean allowZero, Duration maximum) {
+        Duration validated = duration(field, value, allowZero);
+        Objects.requireNonNull(maximum, "maximum must not be null");
+        if (validated.compareTo(maximum) > 0) {
+            throw new IllegalArgumentException(field + " must not exceed " + maximum);
+        }
+        return validated;
+    }
+
+    /** 校验整数位于包含端点的安全范围。 */
+    public static int boundedInt(String field, int value, int minimum, int maximum) {
+        if (value < minimum || value > maximum) {
+            throw new IllegalArgumentException(field + " must be between " + minimum + " and " + maximum);
+        }
+        return value;
+    }
+
+    /** 校验长整数位于包含端点的安全范围。 */
+    public static long boundedLong(String field, long value, long minimum, long maximum) {
+        if (value < minimum || value > maximum) {
+            throw new IllegalArgumentException(field + " must be between " + minimum + " and " + maximum);
+        }
+        return value;
+    }
+
+    /** 校验集合、列表或映射条目数不超过控制面硬上限。 */
+    public static void maximumSize(String field, int size, int maximum) {
+        if (size > maximum) {
+            throw new IllegalArgumentException(field + " must contain at most " + maximum + " entries");
+        }
+    }
+
+    /**
+     * 按显式键白名单校验安全属性；未知键直接拒绝，避免依赖名称猜测执行不可靠的自动脱敏。
+     */
+    public static Map<String, String> validatedSafeAttributes(
+            String field, Map<String, String> attributes, Set<String> allowedKeys) {
         Objects.requireNonNull(attributes, "attributes must not be null");
+        Objects.requireNonNull(allowedKeys, "allowedKeys must not be null");
+        if (attributes.size() > MAX_SAFE_ATTRIBUTES) {
+            throw new IllegalArgumentException(field + " exceeds the safe attribute count limit");
+        }
         return attributes.entrySet().stream()
                 .map(entry -> {
                     String key = requiredText("attribute key", entry.getKey());
                     String value = requiredText("attribute value", entry.getValue());
-                    // 在审计对象创建前完成脱敏，避免后续日志或消息适配器误输出敏感值。
-                    return Map.entry(key, isSensitiveKey(key) ? "[REDACTED]" : value);
+                    // 只有由领域契约批准的低基数分类键才能离开当前决策边界。
+                    if (!allowedKeys.contains(key)) {
+                        throw new IllegalArgumentException(field + " contains an unapproved attribute key: " + key);
+                    }
+                    if (value.length() > MAX_SAFE_ATTRIBUTE_VALUE_LENGTH
+                            || value.indexOf('\r') >= 0 || value.indexOf('\n') >= 0) {
+                        throw new IllegalArgumentException(field + " contains an unsafe attribute value");
+                    }
+                    return Map.entry(key, value);
                 })
                 .collect(Collectors.toUnmodifiableMap(Map.Entry::getKey, Map.Entry::getValue));
-    }
-
-    /** 判断属性名是否包含已知敏感语义。 */
-    private static boolean isSensitiveKey(String key) {
-        String normalized = key.toLowerCase(java.util.Locale.ROOT);
-        return SENSITIVE_KEY_PARTS.stream().anyMatch(normalized::contains);
     }
 }

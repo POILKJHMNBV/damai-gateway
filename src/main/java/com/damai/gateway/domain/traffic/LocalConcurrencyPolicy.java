@@ -1,6 +1,7 @@
 package com.damai.gateway.domain.traffic;
 
 import com.damai.gateway.domain.DomainValidation;
+import com.damai.gateway.domain.DomainLimits;
 
 import java.time.Duration;
 
@@ -15,8 +16,10 @@ public record LocalConcurrencyPolicy(int maxConcurrent, Duration maxWait, int ma
 
     /** 创建并校验并发、等待时间和队列上限。 */
     public LocalConcurrencyPolicy {
-        maxConcurrent = (int) DomainValidation.positive("maxConcurrent", maxConcurrent);
-        maxWait = DomainValidation.duration("maxWait", maxWait, true);
-        maxQueue = DomainValidation.nonNegative("maxQueue", maxQueue);
+        maxConcurrent = DomainValidation.boundedInt(
+                "maxConcurrent", maxConcurrent, 1, DomainLimits.MAX_LOCAL_CONCURRENT);
+        maxWait = DomainValidation.boundedDuration(
+                "maxWait", maxWait, true, DomainLimits.MAX_LOCAL_WAIT);
+        maxQueue = DomainValidation.boundedInt("maxQueue", maxQueue, 0, DomainLimits.MAX_LOCAL_QUEUE);
     }
 }

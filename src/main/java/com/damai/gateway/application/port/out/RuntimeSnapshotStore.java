@@ -1,15 +1,13 @@
 package com.damai.gateway.application.port.out;
 
-import com.damai.gateway.domain.routing.RoutePolicyBundle;
-
 import java.util.Optional;
 import java.util.concurrent.CompletionStage;
 
 /**
  * 可信运行时策略快照的纯 Java 异步端口；不定义任何基础设施 adapter。
  *
- * <p>历史查找必须同时匹配版本和 checksum。应用层拿到回滚快照后仍须重新执行
- * schema、引用、安全语义和 checksum 校验；端口本身不能把持久化结果当作永远可信。</p>
+ * <p>历史查找必须同时匹配版本和 checksum，并返回未被反向序列化改写的原始 JSON。
+ * 应用层拿到快照后仍须重新执行 schema、映射、引用、安全语义和 checksum 校验。</p>
  */
 public interface RuntimeSnapshotStore {
 
@@ -18,7 +16,7 @@ public interface RuntimeSnapshotStore {
      *
      * @return 最近有效策略包；不存在或不可恢复时返回 empty
      */
-    CompletionStage<Optional<RoutePolicyBundle>> loadLastKnownGood();
+    CompletionStage<Optional<StoredRoutePolicyDocument>> loadLastKnownGood();
 
     /**
      * 按版本和校验和精确加载历史快照，禁止只按版本命中可能被替换的内容。
@@ -27,33 +25,27 @@ public interface RuntimeSnapshotStore {
      * @param checksum 目标小写 64 位 SHA-256
      * @return 版本与校验和均匹配的快照；没有精确匹配时返回 empty
      */
-    CompletionStage<Optional<RoutePolicyBundle>> loadHistoricalSnapshot(String version, String checksum);
+    CompletionStage<Optional<StoredRoutePolicyDocument>> loadHistoricalSnapshot(String version, String checksum);
 
     /**
-     * 异步保存已完成校验的策略包。
+     * 原子提交一次正常发布，同时更新有限历史、LKG 和不可降低的最高版本水位。
      *
-     * @param bundle 必须是完整且不可变的策略包
-     * @return 保存完成信号；失败通过异常完成
+     * @param document 已通过完整校验且保留原始 JSON 的策略文档
+     * @param maxHistoryEntries 历史保留上限，必须为正
+     * @return 已提交、幂等重复或版本冲突；存储失败通过异常完成
      */
-    CompletionStage<Void> saveLastKnownGood(RoutePolicyBundle bundle);
+    CompletionStage<SnapshotPublicationOutcome> commitPublication(
+            StoredRoutePolicyDocument document, int maxHistoryEntries);
 
     /**
-     * 保存有限数量的历史快照，并由 adapter 原子淘汰超出上限的旧项。
+     * 原子提交显式回滚，只更新 LKG/活动指针，不得降低最高已接受版本水位。
      *
-     * @param bundle 已完成校验的策略包
-     * @param maxHistoryEntries 历史保留上限，必须为正且不能解释为无限
-     * @return 保存完成信号；失败通过异常完成
+     * @param document 从 version+checksum 精确历史记录加载并重新校验通过的原始文档
+     * @return 提交完成信号；存储失败通过异常完成
      */
-    CompletionStage<Void> saveHistoricalSnapshot(RoutePolicyBundle bundle, int maxHistoryEntries);
+    CompletionStage<Void> commitRollback(StoredRoutePolicyDocument document);
 
     /** 读取持久化的历史最高已接受 SemVer 水位；不存在时返回 empty。 */
     CompletionStage<Optional<String>> loadHighestAcceptedVersion();
 
-    /**
-     * 保存历史最高版本水位；实现必须原子拒绝低于现有水位的写入，防止回滚降低发布门槛。
-     *
-     * @param version 新的 SemVer 2.0.0 水位
-     * @return 保存完成信号；低版本或非法版本通过异常完成
-     */
-    CompletionStage<Void> saveHighestAcceptedVersion(String version);
 }

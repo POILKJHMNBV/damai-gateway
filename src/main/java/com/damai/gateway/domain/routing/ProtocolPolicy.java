@@ -1,6 +1,7 @@
 package com.damai.gateway.domain.routing;
 
 import com.damai.gateway.domain.DomainValidation;
+import com.damai.gateway.domain.DomainLimits;
 
 import java.util.Set;
 
@@ -28,11 +29,20 @@ public record ProtocolPolicy(
 
     /** 创建协议策略并拒绝会破坏流式语义的组合。 */
     public ProtocolPolicy {
-        maxRequestBytes = DomainValidation.nonNegative("maxRequestBytes", maxRequestBytes);
-        maxResponseTransformBytes = DomainValidation.nonNegative("maxResponseTransformBytes", maxResponseTransformBytes);
+        maxRequestBytes = DomainValidation.boundedInt(
+                "maxRequestBytes", maxRequestBytes, 0, DomainLimits.MAX_REQUEST_BYTES);
+        maxResponseTransformBytes = DomainValidation.boundedInt(
+                "maxResponseTransformBytes", maxResponseTransformBytes, 0,
+                DomainLimits.MAX_RESPONSE_TRANSFORM_BYTES);
         allowedRequestContentTypes = DomainValidation.immutableSet("allowedRequestContentTypes", allowedRequestContentTypes);
         responseTransformContentTypes = DomainValidation.immutableSet(
                 "responseTransformContentTypes", responseTransformContentTypes);
+        DomainValidation.maximumSize(
+                "allowedRequestContentTypes", allowedRequestContentTypes.size(),
+                DomainLimits.MAX_SMALL_COLLECTION_ENTRIES);
+        DomainValidation.maximumSize(
+                "responseTransformContentTypes", responseTransformContentTypes.size(),
+                DomainLimits.MAX_SMALL_COLLECTION_ENTRIES);
         // WebSocket 升级后必须全双工流式传输，不能进入聚合报文处理链。
         if (websocket && !streaming) {
             throw new IllegalArgumentException("websocket routes must be streaming");

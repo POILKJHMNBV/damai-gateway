@@ -1,6 +1,7 @@
 package com.damai.gateway.domain.routing;
 
 import com.damai.gateway.domain.DomainValidation;
+import com.damai.gateway.domain.DomainLimits;
 import java.net.URI;
 import java.util.List;
 import java.util.Set;
@@ -48,19 +49,22 @@ public record GatewayRoutePolicy(
         if (!(scheme.equals("lb") || scheme.equals("https"))) {
             throw new IllegalArgumentException("uri scheme must be lb or https");
         }
-        if (uri.getHost() == null || uri.getHost().isBlank() || uri.getUserInfo() != null || uri.getFragment() != null) {
-            throw new IllegalArgumentException("uri must have a host and must not contain user info or a fragment");
+        if (uri.getHost() == null || uri.getHost().isBlank() || uri.getUserInfo() != null
+                || uri.getFragment() != null || uri.getQuery() != null) {
+            throw new IllegalArgumentException("uri must have a host and must not contain user info, query or fragment");
         }
         paths = DomainValidation.immutableList("paths", paths);
         if (paths.isEmpty() || paths.stream().anyMatch(path -> path.isBlank() || !path.startsWith("/"))) {
             throw new IllegalArgumentException("paths must contain at least one absolute path pattern");
         }
+        DomainValidation.maximumSize("paths", paths.size(), DomainLimits.MAX_PATHS_PER_ROUTE);
         methods = DomainValidation.immutableSet("methods", methods);
         // CONNECT/TRACE 没有经规格批准的内部使用场景，默认拒绝以免意外开放隧道或诊断能力。
         if (methods.stream().anyMatch(method -> method == HttpMethod.CONNECT || method == HttpMethod.TRACE)) {
             throw new IllegalArgumentException("CONNECT and TRACE are not allowed by default");
         }
-        stripPrefix = DomainValidation.nonNegative("stripPrefix", stripPrefix);
+        stripPrefix = DomainValidation.boundedInt("stripPrefix", stripPrefix, 0, 10);
+        order = DomainValidation.boundedInt("order", order, -10_000, 10_000);
         securityPolicyRef = DomainValidation.requiredText("securityPolicyRef", securityPolicyRef);
         resiliencePolicyRef = DomainValidation.requiredText("resiliencePolicyRef", resiliencePolicyRef);
         if (protocolPolicy == null || legacyCompatibility == null) {

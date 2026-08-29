@@ -1,6 +1,7 @@
 package com.damai.gateway.domain.routing;
 
 import com.damai.gateway.domain.DomainValidation;
+import com.damai.gateway.domain.DomainLimits;
 import com.damai.gateway.domain.access.SecurityPolicy;
 import com.damai.gateway.domain.release.CanaryPolicy;
 import com.damai.gateway.domain.traffic.TrafficPolicy;
@@ -47,6 +48,15 @@ public record RoutePolicyBundle(
         trafficPolicies = DomainValidation.immutableMap("trafficPolicies", trafficPolicies);
         resiliencePolicies = DomainValidation.immutableMap("resiliencePolicies", resiliencePolicies);
         canaryPolicies = DomainValidation.immutableMap("canaryPolicies", canaryPolicies);
+        DomainValidation.maximumSize("routes", routes.size(), DomainLimits.MAX_ROUTES);
+        DomainValidation.maximumSize(
+                "securityPolicies", securityPolicies.size(), DomainLimits.MAX_POLICIES_PER_TYPE);
+        DomainValidation.maximumSize(
+                "trafficPolicies", trafficPolicies.size(), DomainLimits.MAX_POLICIES_PER_TYPE);
+        DomainValidation.maximumSize(
+                "resiliencePolicies", resiliencePolicies.size(), DomainLimits.MAX_POLICIES_PER_TYPE);
+        DomainValidation.maximumSize(
+                "canaryPolicies", canaryPolicies.size(), DomainLimits.MAX_POLICIES_PER_TYPE);
         if (defaults == null) {
             throw new IllegalArgumentException("defaults must not be null");
         }

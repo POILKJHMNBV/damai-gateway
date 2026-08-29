@@ -5,7 +5,7 @@ import com.damai.gateway.domain.DomainValidation;
 import java.util.Map;
 
 /**
- * 不可变的访问控制结果，使用稳定决策码并仅携带已脱敏的审计属性。
+ * 不可变的访问控制结果，使用稳定决策码并仅携带显式批准的安全审计属性。
  *
  * @param allowed 是否允许请求继续
  * @param decisionCode 供客户端、指标与审计关联的稳定决策码
@@ -19,6 +19,10 @@ public record AccessDecision(
         int httpStatus,
         AuthenticatedPrincipal principal,
         Map<String, String> auditAttributes) {
+
+    /** 访问决定允许携带的低基数、安全审计属性键。 */
+    private static final java.util.Set<String> SAFE_AUDIT_ATTRIBUTE_KEYS = java.util.Set.of(
+            "authenticationMode", "legacyMode", "policyId", "reasonCategory", "routeClass");
 
     /** 创建访问结果，并保证放行/拒绝语义与状态码、身份载荷一致。 */
     public AccessDecision {
@@ -34,8 +38,9 @@ public record AccessDecision(
         if (!allowed && principal != null) {
             throw new IllegalArgumentException("denied decision must not carry a principal");
         }
-        // 审计属性在进入领域结果时即完成防御复制和敏感键脱敏。
-        auditAttributes = DomainValidation.sanitizedAttributes(auditAttributes);
+        // 未批准的任意属性可能承载 Token 或个人数据，因此拒绝而不是猜测性脱敏。
+        auditAttributes = DomainValidation.validatedSafeAttributes(
+                "auditAttributes", auditAttributes, SAFE_AUDIT_ATTRIBUTE_KEYS);
     }
 
     /**

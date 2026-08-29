@@ -130,7 +130,6 @@ Checksum canonicalization does not inject JSON Schema defaults: omitted optional
 - `principalId`
 - `deviceId`
 - `trustedClientIp`
-- `anonymousFingerprint`（可选，必须隐私评审）
 
 ### TrafficPolicy
 
@@ -150,6 +149,8 @@ Checksum canonicalization does not inject JSON Schema defaults: omitted optional
 - `remaining`
 - `retryAfter`
 - `decisionCode`
+
+`retryAfter` 只允许出现在 `REJECT` 结果；`ALLOW` 与 `DEGRADED_ALLOW` 不得携带重试提示，避免成功响应产生矛盾协议语义。
 
 ## 6. Resilience model
 
@@ -200,7 +201,7 @@ Validation rule: streaming/websocket routes cannot enable request/response body 
 
 ### Policy validation boundary
 
-`RoutePolicyCandidate` contains only a bounded raw UTF-8 JSON string and is deliberately not a domain aggregate. `RoutePolicyValidationUseCase` accepts it, returns all schema and semantic `PolicyViolation` values in deterministic `path → code → message` order, and only a violation-free candidate may be mapped to `RoutePolicyBundle`. `ValidationResult.version` and `checksum` are optional because malformed JSON may prevent reading either field.
+`RoutePolicyCandidate` contains only a bounded raw UTF-8 JSON string and is deliberately not a domain aggregate. `RoutePolicyValidationUseCase` accepts it, returns all schema, semantic and checksum `PolicyViolation` values in deterministic `path → code → message` order, and only a violation-free candidate may be mapped and signed as `ValidatedRoutePolicyDocument`. That trusted product retains the exact raw JSON, mapped immutable `RoutePolicyBundle`, and independently checked version/checksum; a normally constructed bundle is not that product and cannot populate PUBLISH. `ValidationResult.version` and `checksum` are optional because malformed JSON may prevent reading either field.
 
 `ValidationResult.valid=true` 时 version 和 checksum 都必须存在且分别符合严格 SemVer
 2.0.0 与小写 SHA-256 规则；元数据缺失只允许出现在 invalid 结果中。
@@ -211,11 +212,21 @@ The JSON and domain fields are exactly `legacyErrorEnvelope`, `legacyIdentityHea
 
 ### Activation and rollback
 
-Normal `PUBLISH` carries a validated `RoutePolicyBundle` and compares SemVer precedence with the persisted highest accepted version. Equal version/equal checksum is idempotent; equal version/different checksum and lower versions are conflicts. Explicit `ROLLBACK` carries no bundle: it names a last-known-good snapshot whose version and checksum match exactly, the application reloads and revalidates it, and then atomically replaces the active snapshot without lowering the persisted highest-version watermark.
+The external management request for `PUBLISH` carries a bounded raw JSON candidate. The validation use case executes the complete schema, semantic, mapping and JCS/checksum pipeline and issues a `ValidatedRoutePolicyDocument`; the internal activation command accepts only that issued type. Admission compares SemVer precedence with the persisted highest accepted watermark. Equal precedence—including versions differing only in build metadata—is one admission version: equal checksum is idempotent, while a different checksum is a conflict. Explicit `ROLLBACK` carries no candidate or bundle; it identifies a raw historical snapshot by exact version+checksum, which is loaded unchanged, revalidated and re-issued before activation without lowering the watermark.
 
-`RuntimeSnapshotStore` 的纯 Java 异步端口必须提供：当前 LKG 加载、version+checksum
-精确历史加载、带正数上限的历史保存、最高已接受 SemVer 水位读取和不可降级保存。
-历史保存超出上限时由 adapter 淘汰旧项；本阶段只定义并测试端口，不实现 adapter。
+`StoredRoutePolicyDocument` 保存严格 version、checksum 和未经反向序列化改写的原始
+UTF-8 JSON，并执行与入站候选一致的 1 MiB 上限。`RuntimeSnapshotStore` 的纯 Java
+异步端口提供 LKG/精确历史读取、正常发布的单一原子提交（有限历史 + LKG + 最高水位）
+以及不降低水位的原子回滚提交，禁止用三个可部分成功的 save 调用模拟事务；该存储
+文档不含 `RoutePolicyBundle`，回滚不得从 bundle 反序列化恢复原始 JSON。
+
+`PolicyActivationIdempotencyStore` 原子绑定 8～128 字符幂等键与“模式 + 精确载荷”
+指纹。并发 claim 必须只有一个 `CLAIMED` owner；其余同指纹调用先为 `IN_PROGRESS`，
+完成后为带先前非敏感结果摘要的 `COMPLETED`，不同指纹为 `CONFLICT`。处理中租约、
+终态 TTL 和最大条目数由 `ActivationIdempotencyPolicy` 约束为有限正值和硬上限；终态
+在重启后可按 TTL 恢复。每次 claim 或租约到期后的 reclaim 都生成新的
+`ActivationClaimToken`；complete/release 必须以键、指纹和 token 做原子 compare-and-set，
+旧 token 不能完成或释放新 owner。只有尚未产生持久化副作用的瞬时失败可以释放 claim。
 
 ## 9. Error model
 
@@ -244,7 +255,8 @@ Normal `PUBLISH` carries a validated `RoutePolicyBundle` and compares SemVer pre
 - `traceId`, `requestId`, `routeId`
 - `eventType`
 - `decisionCode`
-- `subjectHash`, `clientIpHash`（按合规策略）
+- `subjectHash`, `clientIpHash`：可选 `PseudonymousIdentifier(keyVersion, digest)`，digest
+  只能是 HMAC-SHA-256 小写 64 位摘要，不能传入任意 String 或明文
 - `channelId`
 - `status`
 - `latencyMs`
@@ -252,8 +264,27 @@ Normal `PUBLISH` carries a validated `RoutePolicyBundle` and compares SemVer pre
 - `safeAttributes`
 
 事件使用版本化 schema，Kafka key 默认 routeId 或 subject hash，不发布明文 Token/Body。
+`safeAttributes` 只接受按事件模型显式批准的键集合，不根据键名猜测敏感性；访问决定的
+审计属性采用独立 allowlist，未知键一律拒绝。
 
-## 11. State stores
+## 11. Unified hard limits
+
+领域构造器和 `contracts/route-policy.schema.json` 必须共同拒绝超限值：bundle 路由与
+每类 policy 各 1,000；单路由 paths 16；小集合 64；quota windows 8；每类灰度白名单
+10,000；metadata selectors 32；请求/可转换响应分别 1 GiB/16 MiB；连接/响应超时分别
+30 秒/5 分钟；retry 最多 3 次、5 秒退避/抖动、30 秒总预算；熔断窗口 1,000、相关时长
+5 分钟；令牌补充每秒 1,000,000，bucket/quota 1,000,000,000，quota window 7 天；
+本地并发 100,000、等待 30 秒、queue 100,000。任何 adapter 都不得放宽这些边界。
+
+## 12. Management operation registry
+
+`ActivationOperation` 是有界持久状态，不是无期限内存 Map。默认处理中租约 10 分钟、
+完成 TTL 24 小时、最大 10,000 条；容量耗尽时拒绝新 operation，不能驱逐处理中记录。
+记录携带 acceptedAt/updatedAt/expiresAt；过期查询返回 404。重启恢复未过期终态，
+非终态先按 activation idempotency key/result 对账；租约到期仍无终态证据时标记为
+`COMPLETED + SOURCE_UNAVAILABLE + OPERATION_INTERRUPTED`，不得自行重放发布。
+
+## 13. State stores
 
 | Store | Data | TTL/retention |
 |---|---|---|

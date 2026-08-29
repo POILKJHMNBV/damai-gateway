@@ -11,38 +11,38 @@
 - [x] T004 [P] 配置并验证 Surefire/Failsafe、JaCoCo、ArchUnit 与 Spotless/SpotBugs 所需的构建质量层；CycloneDX 仅在独立 `sbom` Profile 中运行。依赖漏洞扫描不纳入本阶段，记录为生产准入阶段暂缓事项，不配置 OWASP、Snyk、Trivy 或其他扫描插件。
 - [x] T005 [P] 配置并验证与固定 Boot 3.3.0/Java 17 基线兼容的 Spotless 和 SpotBugs，禁止一次性格式化无关文件。
 - [x] T006 创建 `src/main/java/com/damai/gateway/bootstrap/GatewayApplication.java` 和最小 `application.yml`。
-- [x] T007 创建 `application-local.yml`、`application-test.yml`、`application-prod.yml`；生产秘密只允许环境/secret reference，仓库所有者授权 `application-real-infra.yml` 保存本地虚拟机地址和开发凭据。
+- [x] T007 [Phase 2 admission remediation reopened] 创建 `application-local.yml`、`application-test.yml`、`application-prod.yml`；`application.yml` 默认 `local`，`real-infra` 只能显式激活；生产秘密只允许环境/secret reference，仓库所有者授权 `application-real-infra.yml` 保存本地虚拟机地址和开发凭据。`ProfileSafetyContractTest` 固化默认 profile 安全边界。
 - [x] T008 创建 `docs/architecture/architecture.md`，同步 plan 中包边界、Filter 顺序和信任边界图。
 - [x] T009 创建项目级 `AGENTS.md` 或补充现有文件，写入非阻塞、安全、测试和变更边界规则。
 - [x] T010 建立最小 CI 基础流水线，仅运行 `mvn -B -ntp clean verify`；不运行 `real-infra`、SBOM、依赖漏洞扫描、Docker、镜像或 Kubernetes 工作流。
 
 ## Phase 2 — Domain, application ports and architecture enforcement
 
-- [x] T011 [P] 收口 `domain/routing` 中 `RoutePolicyBundle`、`GatewayRoutePolicy`、`ProtocolPolicy`、`LegacyCompatibility` 不可变模型：Java 与 JSON Schema 严格遵守 SemVer 2.0.0（含 prerelease 数字标识前导零拒绝）和小写 64 位 SHA-256 输入；traffic/canary map key 必须等于内部 `policyId`；`ReleaseTarget.versionLabel` 可选；无经批准内部场景时拒绝 CONNECT/TRACE；LegacyCompatibility 不含加密开关。补充合法/非法版本、checksum、方法和标识对齐向量。
+- [x] T011 [P] [Phase 2 admission remediation reopened] 收口 `domain/routing` 中 `RoutePolicyBundle`、`GatewayRoutePolicy`、`ProtocolPolicy`、`LegacyCompatibility` 不可变模型：Java 与 JSON Schema 严格遵守 SemVer 2.0.0 和小写 64 位 SHA-256 输入；路由/策略/paths/body 等使用 `DomainLimits` 与 schema 一致的硬上限；URI schema 执行 format，领域拒绝 user-info/query/fragment；traffic/canary map key 必须等于内部 `policyId`；无批准场景时拒绝 CONNECT/TRACE。补充版本、checksum、方法、URI、上限和标识对齐向量。
 - [x] T012 [P] 创建并 remediation `domain/access` 中 `AuthenticationMode`、`SecurityPolicy`、`AccessRequest`、`AuthenticatedPrincipal`、`AccessDecision`；SecurityPolicy 无 PUBLIC 无参默认，诊断文本不得泄露身份或权限信息。
 - [x] T013 [P] 创建 `domain/access` 中 `ChannelCredentialSet`、credential version/status/value objects，不在 `toString` 暴露秘密。
-- [x] T014 [P] 创建 `domain/traffic` 中 `TrafficIdentity`、`TrafficPolicy`、`TrafficDecision`、`BackendFailureMode`。
-- [x] T015 [P] 创建 `domain/routing`/`release` 中 `ResiliencePolicy`、`CanaryPolicy`、`ReleaseTarget`。
-- [x] T016 [P] 创建 `domain/audit/GatewayAuditEvent` 和事件类型/decision code 枚举。
-- [x] T017 收口 application 出站 ports：保留 8 个纯 Java `CompletionStage`/`Optional` 端口，`RoutePolicySource` 只返回原始 JSON 文本并由入站边界包装为 `RoutePolicyCandidate`；扩充 `RuntimeSnapshotStore` 表达 LKG 加载、version+checksum 精确历史加载、有限数量历史保存、最高已接受 SemVer 水位读写及水位不可降低约束；只定义并测试端口，不创建基础设施 adapter。`SecretMaterial` 支持 close/destroy、幂等清零和销毁后拒绝读取。
-- [x] T018 收口 application.port.in 契约：raw JSON 先 schema/语义校验再映射 domain；`ValidationResult` 按 path/code/message 返回全部违规，valid=true 必须带 version/checksum；激活命令强制互斥形状——PUBLISH 携带已校验 bundle，ROLLBACK 只携带目标 version、checksum、idempotency key，应用按精确快照重新校验；其余 access/traffic/canary/audit 输入输出保持无框架边界，不创建空实现。
+- [x] T014 [P] 收口 `domain/traffic` 中 `TrafficIdentity`、`TrafficPolicy`、`TrafficDecision`、`BackendFailureMode`：仅保留 route/channel/principal/device/trusted IP 维度，删除未获隐私评审的匿名指纹；`retryAfter` 只允许 REJECT，ALLOW/DEGRADED_ALLOW 禁止携带。
+- [x] T015 [P] [Phase 2 admission remediation reopened] 收口 `domain/routing`/`release` 中 `ResiliencePolicy`、`CanaryPolicy`、`ReleaseTarget`；retry/timeout/circuit/token/quota/bulkhead/whitelist/metadata 全部使用统一硬上限，灰度 hash key 必须唯一。
+- [x] T016 [P] [Phase 2 admission remediation reopened] 收口 `domain/audit/GatewayAuditEvent` 和事件类型/decision code 枚举；审计与访问属性分别采用显式安全键 allowlist；subject/IP 只能使用带 keyVersion 的 HMAC-SHA-256 `PseudonymousIdentifier`，诊断文本不得输出摘要。
+- [x] T017 [Phase 2 admission remediation reopened] 收口 9 个 application 出站 ports：`RoutePolicySource` 只返回原始 JSON；`RuntimeSnapshotStore` 原子提交有限历史/LKG/最高水位或不降水位的回滚；`PolicyActivationIdempotencyStore` 表达并发单 owner、指纹冲突、完成重放、有限租约/TTL/容量、重启恢复和无副作用失败释放；每次 claim/reclaim 返回新 fencing token，complete/release 必须拒绝旧 owner token。只定义并测试端口，不创建 adapter。
+- [x] T018 [Phase 2 admission remediation reopened] 收口 application.port.in 契约：外部 raw JSON 完整校验后签发 `ValidatedRoutePolicyDocument`；签发入口不得为 public/protected，PUBLISH 只能携带该可信产物；ROLLBACK 按精确原始快照重验证。校验/激活结果保持既定元数据不变量；不创建空实现。
 - [x] T019 [P] 创建 ArchUnit 测试，禁止 domain/application 依赖 WebFlux、Gateway、Redis、Kafka、Nacos、WebClient 和 infrastructure。实现证据：`ArchitectureRulesTest` 保留 domain 仅依赖 Java/domain 与 domain 不依赖外层的既有断言，新增 application 禁止 WebFlux/Gateway/Redis/Kafka/Nacos/WebClient、interfaces、infrastructure，interfaces 禁止 application.port.out，application.service 仅允许 application.port.in/out、domain 和 Java 且允许空包，infrastructure 禁止 application.service/interfaces 的分层断言。
 - [x] T020 [P] 创建 ArchUnit/静态规则，禁止生产代码使用 `RestTemplate`、OpenFeign、`Future.get`、`Thread.sleep`、同步 RedisTemplate 和普通请求 ThreadLocal。实现证据：`ArchitectureRulesTest` 覆盖 RestTemplate/OpenFeign/Jedis/同步 RedisTemplate、JDBC/JPA/MyBatis/Dubbo 依赖，Future.get/join（含 toFuture().get）、Thread.sleep/join、Reactor block/blockOptional、Semaphore acquire/acquireUninterruptibly，以及 ThreadLocal/InheritableThreadLocal；生产类使用 test-excluded importer 检查，既有断言未删除或放宽。
-- [x] T021 为 T011、T017、T018 收口编写并更新契约测试：`DomainModelsTest` 覆盖 SemVer 合法/非法向量与 precedence、checksum 小写/长度/空白边界、map key 对齐、CONNECT/TRACE 拒绝、集合防御复制、加密来源和诊断脱敏；`ApplicationContractsTest` 覆盖 PUBLISH/ROLLBACK 互斥载荷、回滚不得携带 bundle、ValidationResult 元数据不变量、原始候选边界、全部违规稳定排序和 SecretMaterial 生命周期；`OutboundPortsTest` 验证 RuntimeSnapshotStore 六项纯 Java 异步能力及出站依赖边界。验证命令为 `mvn -B -ntp clean verify`；本任务不实施 T022+。
+- [x] T021 [Phase 2 admission remediation reopened] 为 T007、T011、T015–T018 收口并更新契约测试：补充签发入口非公开、普通 bundle 不可绕过、旧 fencing token 不可 complete/release、默认 profile 不连接 real-infra 等证明，并覆盖统一硬上限、URI format/语义、HMAC 伪名与脱敏、激活/快照/SecretMaterial 及架构边界。验证命令为 `mvn -B -ntp clean verify`；本任务不实施 T022+。
 
 ## Phase 3 — Route policy bundle, Nacos and atomic runtime snapshot [US1]
 
-- [ ] T022 [US1] 将 `contracts/route-policy.schema.json` 复制到 resources，先将有界 raw JSON 映射为 schema 输入；验证严格 SemVer/checksum/方法白名单，并测试合法与非法 schema 向量。仅 schema 阶段不得构造 domain。
+- [ ] T022 [US1] 将 `contracts/route-policy.schema.json` 复制到 resources，使用 JSON Schema Draft 2020-12 且显式开启 format assertion；先将有界 raw JSON 映射为 schema 输入，验证严格 SemVer/checksum/方法白名单/date-time/URI format，并测试合法与非法向量。仅 schema 阶段不得构造 domain。
 - [ ] T023 [US1] 实现 raw JSON→domain 映射与语义校验：`*Millis`→`Duration`、唯一 routeId、引用存在、traffic/canary map key=内部 policyId、URI scheme 白名单、路径冲突、Discovery Locator 禁止、CONNECT/TRACE 拒绝及 streaming/crypto/cache 冲突；测试全量稳定违规排序。
 - [ ] T024 [US1] 实现 RFC 8785/JCS canonicalization 与 checksum 计算/比较：去除顶层 checksum、UTF-8、键排序、数组顺序保留、不注入 schema default；校验结果必须比较原始小写 64 位摘要；补充 canonical 金样和篡改测试。
-- [ ] T025 [US1] 实现 SemVer 2.0.0 precedence 与高版本水位 admission：PUBLISH 仅接受高于历史最高版本，同版本仅同 checksum 幂等，其余冲突；创建不可变 `GatewayRuntimeSnapshot` 和 `AtomicReference`，每请求固定 snapshot version；测试 precedence/水位/原子切换。
+- [ ] T025 [US1] 实现 SemVer 2.0.0 precedence 与高版本水位 admission：PUBLISH 仅接受高于历史最高 precedence，precedence 相等（含仅 build metadata 不同）仅同 checksum 幂等，其余冲突；实现激活幂等键/精确操作指纹的 claim、处理中、完成重放、冲突和安全释放；创建不可变 `GatewayRuntimeSnapshot` 和 `AtomicReference`，每请求固定 snapshot version并测试竞争。
 - [ ] T026 [US1] 实现 `NacosRoutePolicySource`，使用 `spring.config.import`/监听机制，不使用 bootstrap.yml 旧机制；来源只能进入 raw JSON 校验管线，测试更新顺序和非法输入不越过 mapper。
 - [ ] T027 [US1] 实现 classpath/local file policy source，支持本地开发和 Nacos 灾备；所有来源统一 raw JSON→schema→domain 路径，测试来源切换和边界大小。
-- [ ] T028 [US1] 实现精确回滚查找与重新校验：ROLLBACK 仅用目标 version+checksum 从可信历史快照加载，重新执行 schema/映射/语义/checksum 校验后原子激活；持久化 LKG、有限历史保留和不可降低高版本水位，测试缺失/错 checksum/损坏快照与 retention。
+- [ ] T028 [US1] 实现原始快照持久化与精确回滚：正常发布以一次原子提交更新有限历史、LKG 和最高水位；ROLLBACK 仅用目标 version+checksum 加载精确原始 JSON，重走完整校验后原子更新 LKG/活动指针且不降低水位。测试部分写入故障、缺失/错 checksum/损坏快照、retention 和重启恢复不改写 JSON。
 - [ ] T029 [US1] 实现 Nacos 更新失败/非法 bundle 保留旧 snapshot，并发布指标、日志和审计事件；测试失败模式、旧快照继续服务、历史保留上限和 rollback watermark 不降低。
 - [ ] T030 [US1] 实现从 `GatewayRoutePolicy` 生成 Spring `RouteDefinition`/RouteLocator 的适配器，只暴露显式白名单路由。
 - [ ] T031 [US1] 支持 `/damai/{service}/**` 与 `StripPrefix=2` 的配置示例，不硬编码具体服务。
-- [ ] T032 [US1] 编写 bundle schema、冲突、原子切换、LKG 恢复和错误更新集成测试。
+- [ ] T032 [US1] 编写 Draft 2020-12 format、bundle schema/语义/JCS、build metadata 等 precedence、幂等并发、原子切换/提交、LKG 恢复/回滚和错误更新集成测试。
 
 ## Phase 4 — HTTP boundary, error model and observability baseline [US2][US7]
 
@@ -71,7 +71,7 @@
 - [ ] T052 [US2] 实现认证选择器：JWT 优先规则、错误合并和禁止降级绕过。
 - [ ] T053 [US2] 实现 `TrustedIdentityPropagationFilter`，覆盖内部身份 Header 并附带内部签名或 TokenRelay。
 - [ ] T054 [US2] 实现内部签名 key rotation/SecretProvider 适配器，禁止将 key 写入配置和日志。
-- [ ] T055 [US2] 增加 legacy auth 使用率和失败原因指标，支持未来下线。
+- [ ] T055 [US2] 增加 legacy auth 使用率和失败原因指标，发布所有认证失败审计事件并使用稳定 decisionCode，支持未来下线。
 - [ ] T056 [US2] 编写 JWK 轮换、过期/错误 audience、scope/role、旧 session、伪造身份 Header 和绕过回归测试。
 
 ## Phase 6 — Channel credentials, signature, replay and payload crypto [US3]
@@ -88,8 +88,8 @@
 - [ ] T066 [US3] 实现 `HYBRID_V2` AES-GCM request decrypt：IV、tag、AAD、wrapped key 和大小限制验证。
 - [ ] T067 [US3] 实现 `HYBRID_V2` response encrypt，只对允许 Content-Type/大小/非流式路由执行。
 - [ ] T068 [US3] 为 CPU 密集 crypto 创建 bounded scheduler/bulkhead，验证取消和超时释放资源。
-- [ ] T069 [US3] 实现 channel/security metadata 解析，禁止客户端通过 Header 改变 route 的 signature/encryption requirement。
-- [ ] T070 [US3] 编写 canonicalization 金样测试、nonce 并发测试、credential 轮换、篡改、错误 tag、超大 Body、旧/新协议互操作测试。
+- [ ] T069 [US3] 实现 channel/security metadata 解析，禁止客户端通过 Header 改变 route 的 signature/encryption requirement；验签失败、nonce 重放和 crypto 拒绝必须发布审计事件。
+- [ ] T070 [US3] 编写 canonicalization 金样测试、nonce 并发测试、credential 轮换、篡改、错误 tag、超大 Body、旧/新协议互操作测试，并断言验签/重放/crypto 失败审计不含明文标识或密钥材料。
 
 ## Phase 7 — Distributed rate limiting, local bulkhead and risk events [US4]
 
@@ -115,7 +115,7 @@
 - [ ] T087 [US5] 实现 retry policy adapter：默认 GET/HEAD/OPTIONS，最大尝试、总预算、backoff/jitter。
 - [ ] T088 [US5] 非幂等 retry 必须检查 route explicit flag 和 `Idempotency-Key`，否则配置校验失败。
 - [ ] T089 [US5] 禁止对 streaming/WebSocket/SSE 和超阈值 Body 启用 retry。
-- [ ] T090 [US5] 接入 timeout/circuit/retry/fallback 指标和 trace event。
+- [ ] T090 [US5] 接入 timeout/circuit/retry/fallback 指标和 trace event；熔断打开/拒绝必须发布稳定 decisionCode 的审计事件并验证脱敏字段。
 - [ ] T091 [US5] 使用 mock downstream 测试 connection reset、slow response、5xx、half-open、retry exhaustion 和取消传播。
 
 ## Phase 9 — Canary routing, streaming, cache and docs [US6]
@@ -135,12 +135,12 @@
 
 - [ ] T102 [US7] 配置独立 management port 和 Spring Security 管理链，只暴露必要 Actuator 端点。
 - [ ] T103 [US7] 实现 liveness（仅进程内部）、readiness（有效策略/关键依赖）和 startup probes。
-- [ ] T104 [US1] 实现 `GET /internal/gateway/status`、routes、policies 只读端点。
+- [ ] T104 [US1] 实现 `GET /internal/gateway/status`、routes、policies 只读端点，以及 `GET /internal/gateway/operations/{operationId}` 异步刷新状态端点；operation registry 默认 10 分钟处理中租约、24 小时完成 TTL、10,000 条容量，过期返回 404，容量耗尽不驱逐处理中记录。
 - [ ] T105 [US1] 实现 `POST /internal/gateway/policies/validate`，只校验不激活。
-- [ ] T106 [US1] 实现 `POST /internal/gateway/policies/refresh`，要求管理 scope、审计和幂等保护。
+- [ ] T106 [US1] 实现 `POST /internal/gateway/policies/refresh`，要求管理 scope、审计和幂等保护；返回 202 时提供 operationId、acceptedAt/expiresAt；重启恢复未过期终态，非终态与幂等结果对账，无法证明终态时安全结束为 `SOURCE_UNAVAILABLE/OPERATION_INTERRUPTED`，不得自动重放激活。
 - [ ] T107 [US7] 管理 API 绑定网络限制/mTLS 或可信代理规则，禁止从公网普通 route 访问。
 - [ ] T108 [US7] 实现配置版本、last-known-good、最近刷新失败和依赖状态指标。
-- [ ] T109 编写管理认证、端口隔离、health 语义、非法 refresh 和审计测试。
+- [ ] T109 编写管理认证、端口隔离、health 语义、非法 refresh 和审计测试；覆盖 operation 容量、TTL/404、处理中租约、重启终态恢复、孤儿非终态对账及无界状态回归。
 
 ## Phase 11 — Release admission A: supply chain, container and Kubernetes assets
 

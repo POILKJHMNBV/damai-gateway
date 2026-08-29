@@ -1,6 +1,7 @@
 package com.damai.gateway.domain.traffic;
 
 import com.damai.gateway.domain.DomainValidation;
+import com.damai.gateway.domain.DomainLimits;
 
 import java.util.HashSet;
 import java.util.List;
@@ -43,6 +44,7 @@ public record TrafficPolicy(
             throw new IllegalArgumentException("traffic policy components must not be null");
         }
         quotas = DomainValidation.immutableList("quotas", quotas);
+        DomainValidation.maximumSize("quotas", quotas.size(), DomainLimits.MAX_QUOTA_WINDOWS);
         denyStatus = DomainValidation.statusCode("denyStatus", denyStatus);
         if (denyStatus < 400) {
             throw new IllegalArgumentException("denyStatus must be an error status");

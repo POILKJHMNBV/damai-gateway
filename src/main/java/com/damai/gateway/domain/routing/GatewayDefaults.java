@@ -1,6 +1,7 @@
 package com.damai.gateway.domain.routing;
 
 import com.damai.gateway.domain.DomainValidation;
+import com.damai.gateway.domain.DomainLimits;
 
 import java.time.Duration;
 
@@ -20,9 +21,12 @@ public record GatewayDefaults(
 
     /** 创建并校验默认运行限制。 */
     public GatewayDefaults {
-        connectTimeout = DomainValidation.duration("connectTimeout", connectTimeout, false);
-        responseTimeout = DomainValidation.duration("responseTimeout", responseTimeout, false);
-        maxRequestBytes = DomainValidation.positive("maxRequestBytes", maxRequestBytes);
+        connectTimeout = DomainValidation.boundedDuration(
+                "connectTimeout", connectTimeout, false, DomainLimits.MAX_CONNECT_TIMEOUT);
+        responseTimeout = DomainValidation.boundedDuration(
+                "responseTimeout", responseTimeout, false, DomainLimits.MAX_RESPONSE_TIMEOUT);
+        maxRequestBytes = DomainValidation.boundedInt(
+                "maxRequestBytes", maxRequestBytes, 1, DomainLimits.MAX_REQUEST_BYTES);
         // 自动暴露注册中心服务会突破显式路由白名单，因此领域模型直接拒绝开启。
         if (discoveryLocatorEnabled) {
             throw new IllegalArgumentException("discovery locator must remain disabled");

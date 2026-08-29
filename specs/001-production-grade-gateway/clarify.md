@@ -34,15 +34,21 @@
 | CL-014 | 旧路由如何兼容？ | 通过配置保留 `/damai/{service}/**` 和 StripPrefix 语义，不把兼容逻辑硬编码到业务类。 | 兼容且可逐步下线。 |
 
 | CL-045 | 策略包 checksum 如何计算？ | 对去掉顶层 `checksum` 的完整 JSON 使用 RFC 8785/JCS 规范化，UTF-8 编码后计算 SHA-256，并以小写 64 位十六进制保存；不注入 schema 默认值，数组顺序保持不变。 | 消除不同 JSON 排版、键顺序和默认值处理造成的校验和歧义，并避免循环依赖。 |
-| CL-046 | 版本如何比较？ | `version` 使用 SemVer 2.0.0 precedence；正常发布必须高于历史最高已接受版本，相同版本只有 checksum 相同才幂等，其他情况拒绝。 | 防止旧包重放和同版本内容替换。 |
+| CL-046 | 版本如何比较？ | `version` 使用 SemVer 2.0.0 precedence；正常发布必须高于历史最高已接受 precedence。precedence 相等（包括仅 build metadata 不同）视为同一准入版本，只有 checksum 相同才幂等，否则拒绝。 | 防止用 build metadata 绕过水位，并阻止同准入版本内容替换。 |
 | CL-047 | 回滚如何触发？ | 只能显式使用 `ROLLBACK`，目标必须是本地 last-known-good 中版本与 checksum 均匹配的快照；回滚仍重新校验，且不降低历史最高版本水位。 | 既支持快速恢复，又避免低版本候选隐式绕过发布门禁。 |
-| CL-048 | 校验何时构造领域包？ | `RoutePolicyValidationUseCase` 接收有界原始 JSON 候选，先完成 schema 校验并收集全部违规，再在无违规时构造 `RoutePolicyBundle`；结果按 path/code/message 稳定排序，元数据不可读时为空。 | 让格式错误也能得到完整、可重复的管理诊断。 |
+| CL-048 | 校验何时构造领域包？ | `RoutePolicyValidationUseCase` 接收有界原始 JSON 候选，先完成 schema、语义和 JCS/checksum 校验并收集全部违规；只有无违规时才签发 `ValidatedRoutePolicyDocument`，其中绑定精确 raw JSON、`RoutePolicyBundle` 和已验证 version/checksum。公开结果仍按 path/code/message 稳定排序，元数据不可读时为空。 | 让格式错误得到完整诊断，同时禁止普通 bundle 冒充完整校验产物。 |
 | CL-049 | 加密配置由哪个对象负责？ | 只有 `SecurityPolicy.requestEncryptionMode` 和 `responseEncryptionMode` 负责请求/响应加密；`LegacyCompatibility` 只负责旧错误包装、旧身份 Header 和 HTTP 200 兼容。 | 消除两套加密开关导致的矛盾配置和来源不明。 |
-| CL-050 | 激活动作如何携带数据？ | `PUBLISH` 携带已经通过校验的 `RoutePolicyBundle`；`ROLLBACK` 只携带目标 version、checksum 和 idempotency key，bundle 必须为空。应用按 version+checksum 精确读取本地历史快照并重新校验。 | 防止调用方伪造回滚内容或绕过重新校验。 |
-| CL-051 | RuntimeSnapshotStore 最小能力是什么？ | 纯 Java 异步端口必须支持 LKG、version+checksum 精确历史查找、有限历史保留、最高已接受 SemVer 水位读写；水位写入原子拒绝降级。 | 让回滚恢复与发布门禁可表达且不绑定 Redis/文件实现。 |
+| CL-050 | 激活动作如何携带数据？ | 外部 `PUBLISH` 请求携带有界 raw JSON，校验用例先签发 `ValidatedRoutePolicyDocument`；内部 `ActivateRoutePolicyCommand` 的 PUBLISH 只能携带该可信产物，不能携带普通 bundle 或 raw candidate。`ROLLBACK` 只携带目标 version、checksum 和 idempotency key，candidate/bundle 必须为空，并按精确历史 raw JSON 重新校验。 | 不信任进程内或管理面调用方声明的“已验证”对象，避免激活边界绕过。 |
+| CL-051 | RuntimeSnapshotStore 最小能力是什么？ | 纯 Java 异步端口保存精确原始 JSON，支持 LKG 与 version+checksum 历史读取；正常发布以单一原子操作提交有限历史、LKG 和不可降低水位，回滚只更新 LKG/活动指针且不降低水位；读取结果不得由 bundle 反序列化重建。 | 消除分步写入导致的部分成功、恢复歧义和水位回退，并确保回滚可重新走完整校验。 |
 | CL-052 | ReleaseTarget.versionLabel 是否必填？ | 可选，仅用于观测和审计；serviceId 与 metadataSelector 才是目标选择条件。 | 与领域构造器和 JSON contract 统一。 |
 | CL-053 | 策略 map key 与 policyId 是否重复？ | 保留二者以区分外部引用和内部对象字段，但要求 trafficPolicies/canaryPolicies 的 map key 严格等于内部 policyId，并在语义校验中拒绝不一致。 | 消除别名引用导致的策略错配。 |
 | CL-054 | CONNECT/TRACE 是否开放？ | 默认拒绝 CONNECT 和 TRACE；当前 specs 没有可测试的内部使用场景，因此 schema、领域路由和重试契约均不接受它们。 | 避免意外开放隧道或诊断能力。 |
+| CL-055 | 激活幂等如何定义？ | 幂等键与模式及精确载荷的 SHA-256 指纹原子绑定；并发下同键同指纹只能有一个 claim owner，其余返回处理中，完成后重放原结果；同键不同指纹冲突。每次 claim/reclaim 签发新的 fencing token，complete/release 必须原子匹配键、指纹和 token，旧 owner 不得修改新租约。处理中租约、完成 TTL 和条目数均有有限正上限，终态可在重启后按 TTL 恢复，只有无持久化副作用的瞬时失败可释放 claim。 | 防止重复激活、键复用覆盖、租约过期后的旧 owner 覆盖、重启丢失语义和无界幂等状态。 |
+| CL-056 | 管理刷新为何返回 202？ | 刷新是异步操作；`202 Accepted` 必须返回 operationId，并提供受相同权限保护的 operation status 查询。operation registry 默认处理中租约 10 分钟、完成 TTL 24 小时、最多 10,000 条，过期查询 404，容量耗尽不驱逐处理中记录而拒绝新操作。重启恢复未过期终态；非终态先与持久化幂等结果对账，租约结束仍无可证明终态时完成为 `SOURCE_UNAVAILABLE/OPERATION_INTERRUPTED`，不得自动重放激活。 | 让调用方能够区分排队、处理中、成功、拒绝与冲突，并使异步状态在容量、过期和重启下可预测。 |
+| CL-057 | JSON Schema format 是否只作注解？ | 否。T022 使用 Draft 2020-12，并显式开启 format assertion；date-time、URI 等声明必须在测试向量中真正拒绝非法值。 | 避免校验器默认只注解 format 而未执行约束。 |
+| CL-058 | 普通启动默认连接真实基础设施吗？ | 否。`application.yml` 默认 `local`；`real-infra` 只能通过显式 profile 激活，且其中本地虚拟机地址和凭据仅供仓库所有者开发验证。 | 防止普通启动或测试误连开发虚拟机，并避免开发默认值进入生产。 |
+| CL-059 | 策略数值只校验下限吗？ | 否。`DomainLimits`、领域构造器和 schema 使用同一硬上限：路由/每类策略 1,000，paths 16，小集合 64，quota windows 8，白名单 10,000，request/transform body 1 GiB/16 MiB，连接/响应超时 30 秒/5 分钟，retry 3 次/5 秒退避/30 秒预算，令牌或配额、本地并发/队列等均按 spec 表约束。 | 防止合法格式的极端配置造成内存、等待、重试或状态空间失控。 |
+| CL-060 | 审计主体和客户端地址如何脱敏？ | 只能使用带 keyVersion 的 HMAC-SHA-256 伪名值对象；摘要为小写 64 位十六进制，诊断文本不得输出版本或摘要，任意 String/明文不得进入事件字段。 | 普通 SHA-256 对低熵标识可被字典反查，类型边界必须阻止误传明文。 |
 
 ## 4. Authentication and trust decisions
 

@@ -62,13 +62,14 @@
       "type": "array",
       "items": {
         "type": "object",
+        "additionalProperties": false,
         "required": [
-          "field",
+          "path",
           "code",
           "message"
         ],
         "properties": {
-          "field": {
+          "path": {
             "type": "string"
           },
           "code": {

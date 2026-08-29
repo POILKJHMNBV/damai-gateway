@@ -1,6 +1,7 @@
 package com.damai.gateway.domain.release;
 
 import com.damai.gateway.domain.DomainValidation;
+import com.damai.gateway.domain.DomainLimits;
 
 import java.util.Map;
 
@@ -17,6 +18,8 @@ public record ReleaseTarget(String serviceId, Map<String, String> metadataSelect
     public ReleaseTarget {
         serviceId = DomainValidation.requiredText("serviceId", serviceId);
         metadataSelector = DomainValidation.immutableMap("metadataSelector", metadataSelector);
+        DomainValidation.maximumSize(
+                "metadataSelector", metadataSelector.size(), DomainLimits.MAX_METADATA_SELECTORS);
         versionLabel = DomainValidation.optionalText("versionLabel", versionLabel);
         // 空白选择条件可能意外匹配全部实例，因此在策略激活前拒绝。
         if (metadataSelector.entrySet().stream()

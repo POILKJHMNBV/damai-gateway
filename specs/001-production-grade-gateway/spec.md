@@ -2,7 +2,7 @@
 
 **Feature Branch**: `001-production-grade-gateway`  
 **Created**: 2026-08-25  
-**Status**: Phase 2 contract closure complete; Phase 3 T022 and later deferred
+**Status**: Phase 2 remediation complete; Phase 3 T022 and later deferred
 **Input**: 从零实现一个生产级 API Gateway，保留原网关的路由、服务发现、渠道验签、报文加解密、登录校验、接口限流、灰度路由、审计、文档聚合等能力；补齐现代网关常用能力；消除旧实现中的安全绕过、阻塞调用、ThreadLocal、错误限流、过度聚合响应体、错误 HTTP 语义等问题。
 
 ## 1. Scope
@@ -132,10 +132,30 @@
 - `SecurityPolicy` 必须包含 `authenticationMode`，且值只能是 `PUBLIC`、`JWT`、`LEGACY_SESSION` 或 `JWT_OR_LEGACY`；领域模型没有无参认证策略。`LegacyCompatibility` 只包含 `legacyErrorEnvelope`、`legacyIdentityHeaders`、`forceHttp200Errors`，不拥有任何加密开关。
 - 请求和响应加密唯一来源分别是 `SecurityPolicy.requestEncryptionMode` 与 `SecurityPolicy.responseEncryptionMode`。不得新增或读取 `LegacyCompatibility`、路由或协议对象中的第二套加密开关。
 - 校验和是 `SHA-256` 的小写 64 位十六进制文本，计算输入为去掉顶层 `checksum` 字段后的整个 JSON 文档：UTF-8 编码，按 RFC 8785/JCS 规范化对象键和值，数组顺序保持不变，不注入 schema `default`，再计算摘要。候选文档在 schema 阶段可以没有 checksum；进入可激活的 `RoutePolicyBundle` 前必须有且校验通过。
-- `version` 使用 SemVer 2.0.0。正常发布按 SemVer precedence 比较：只有高于历史最高已接受版本的候选才能激活；相同版本只有 checksum 相同才作为幂等重复，否则冲突；低版本不得隐式回滚。
-- 激活契约中 `PUBLISH` 必须携带已校验的 `RoutePolicyBundle`；`ROLLBACK` 只能携带目标 `version`、目标 `checksum` 和 `idempotencyKey`，不得携带 bundle。应用层必须按 version+checksum 从可信本地历史快照加载，并重新执行 schema、引用、安全语义和 checksum 校验后原子替换 active snapshot。回滚不降低历史最高已接受版本，后续正常发布仍须高于该历史最高版本。
+- `version` 使用 SemVer 2.0.0。正常发布按 SemVer precedence 比较：只有高于历史最高已接受 precedence 的候选才能激活；precedence 相等（包括仅 build metadata 不同）的候选视为同一准入版本，只有 checksum 相同才作为幂等重复，否则冲突；低版本不得隐式回滚。
+- 激活契约的外部 `PUBLISH` 请求必须携带有界原始 JSON；服务器先通过 `RoutePolicyValidationUseCase` 完成 schema、映射、语义和 JCS/checksum 全量校验，再签发只读的 `ValidatedRoutePolicyDocument`。可信产物的构造器和 `issueFromValidator` 签发入口只允许包内可见，不能成为 public/protected 通用工厂。应用内部 `ActivateRoutePolicyCommand` 的 `PUBLISH` 只能携带该可信产物，不能携带普通 `RoutePolicyBundle` 或 raw candidate，因此调用方不能绕过校验。`ROLLBACK` 只能携带目标 `version`、目标 `checksum` 和 `idempotencyKey`，不得携带 bundle；应用层必须按 version+checksum 从可信本地历史快照加载精确原始 JSON，重新签发可信产物后原子替换 active snapshot。
+- 已接受快照必须保留未经反向序列化改写的原始 JSON。正常发布的历史、last-known-good 和最高版本水位必须由一个原子存储操作提交；显式回滚只原子更新 last-known-good/活动指针，绝不降低最高版本水位。
+- 激活幂等键必须与动作及精确载荷指纹原子绑定：同键同指纹在处理中返回处理中状态，完成后返回先前结果；同键不同指纹返回冲突。每次首次 claim 或租约到期后的重新 claim 都必须获得新的不透明 fencing token；`complete`/`release` 必须原子比较键、指纹和 token，旧 owner 即使稍后恢复也不能结束或释放新 owner 的租约。处理中租约、完成记录 TTL 和最大条目数均必须为有限正值，瞬时失败只有在尚未产生持久化副作用时才可释放占用。
 - `ReleaseTarget.versionLabel` 是可选观测元数据；`trafficPolicies` 与 `canaryPolicies` 的 map key 必须分别等于内部 `policyId`，该等式属于 schema 之后的语义校验。没有经批准的内部 CONNECT/TRACE 场景，因此路由和重试策略默认拒绝这两个方法。
 - 策略校验入站边界接收有大小上限的原始 JSON 候选文档，先返回所有 schema/语义违规，再允许构造成领域包；违规项按 `path`、`code`、`message` 升序稳定排序，不能在首个错误处短路。版本或 checksum 尚不可读时在校验结果中省略对应字段。
+- 对外 `ValidationResult` 只包含 valid、可安全读取的 version/checksum 摘要和稳定排序的违规项；可信 raw JSON 与 bundle 不进入管理响应。校验失败通过携带该安全结果的应用异常返回。
+
+统一硬上限由 `DomainLimits`、领域构造器与 JSON Schema 同时执行，外部策略不得提高：
+
+| 范围 | 硬上限 |
+|---|---:|
+| 单 bundle 路由数 / 每类 policy 数 | 1,000 / 1,000 |
+| 单路由 paths / 小集合 / quota windows | 16 / 64 / 8 |
+| 灰度单类白名单 / target metadata selectors | 10,000 / 32 |
+| 请求体 / 可聚合响应转换体 | 1 GiB / 16 MiB |
+| connect / response timeout | 30 s / 5 min |
+| retry 总尝试 / 单次 backoff-jitter / 总预算 | 3 / 5 s / 30 s |
+| circuit sliding window / 相关时长 | 1,000 / 5 min |
+| token replenish / bucket 或 quota | 1,000,000 每秒 / 1,000,000,000 |
+| quota window | 7 天 |
+| 本地并发 / 等待 / queue | 100,000 / 30 s / 100,000 |
+
+路由 URI 的 schema 必须启用 `format: uri` assertion；领域语义只允许 `lb`/`https`、有效 host，且拒绝 user-info、query 和 fragment。
 
 ### Request trust boundary
 
@@ -194,6 +214,8 @@
 - **FR-040** 必须提供内部路由/策略查看、校验、刷新和状态 API，不直接在网关中实现多人审批 UI。
 - **FR-041** 必须提供受保护的 OpenAPI 文档聚合能力，并允许完全关闭。
 
+异步配置 operation registry 必须有界：处理中租约默认 10 分钟，完成记录 TTL 默认 24 小时，最大记录数默认 10,000。容量耗尽不得驱逐处理中记录，必须拒绝新操作；过期 operation 查询返回 404。重启后恢复未过期终态，非终态先与持久化幂等结果对账；租约结束仍无可证明终态时转为 `SOURCE_UNAVAILABLE/OPERATION_INTERRUPTED`，不得自动重复激活。
+
 ### Engineering and deployment
 
 - **FR-042** 领域层不得依赖 `ServerWebExchange`、Redis、Kafka、WebClient、Nacos 或 Spring Cloud Gateway 类型。
@@ -209,7 +231,7 @@
 - **NFR-003 Throughput**: 4 vCPU/4–8 GiB 单实例基准场景至少 5,000 RPS，30 分钟测试错误率 < 0.1%，CPU 持续 < 75%，无持续堆增长；最终生产容量必须以实际硬件复测。
 - **NFR-004 Reactive safety**: 关键测试必须证明 Netty Event Loop 上不存在已知阻塞 I/O；线程池、队列、缓存均有上限。
 - **NFR-005 Security**: 默认拒绝、最小权限、密钥轮换、日志脱敏、供应链扫描和内部管理面隔离。
-- **NFR-006 Maintainability**: 单一职责 Filter；DDD-lite 边界；核心领域/应用代码行覆盖率 ≥ 85%，安全关键策略分支覆盖率 ≥ 95%。
+- **NFR-006 Maintainability**: 单一职责 Filter；DDD-lite 边界；普通 `mvn -B -ntp clean verify` 必须以 JaCoCo 强制生产代码行覆盖率 ≥ 85%。安全关键策略分支覆盖率 ≥ 95% 按相应安全功能 slice 增量执行，并在最终发布门禁汇总，不能通过降低断言或排除代码达标。
 - **NFR-007 Observability**: 指标默认低基数；任何拒绝决定都具有稳定 decisionCode 和 traceId。
 - **NFR-008 Recovery**: 配置失败时 1 秒内保持旧版本继续服务；优雅停机在 30 秒窗口内停止接收新请求并完成在途请求。
 
@@ -219,6 +241,7 @@
 
 - `RoutePolicyBundle`
 - `GatewayRoutePolicy`
+- `ValidatedRoutePolicyDocument`
 - `ChannelCredentialSet`
 - `AccessRequest` / `AccessDecision`
 - `AuthenticatedPrincipal`

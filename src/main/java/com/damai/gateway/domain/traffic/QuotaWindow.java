@@ -1,6 +1,7 @@
 package com.damai.gateway.domain.traffic;
 
 import com.damai.gateway.domain.DomainValidation;
+import com.damai.gateway.domain.DomainLimits;
 
 import java.time.Duration;
 
@@ -14,7 +15,9 @@ public record QuotaWindow(Duration window, long maximumRequests) {
 
     /** 创建并校验正向窗口和正数配额。 */
     public QuotaWindow {
-        window = DomainValidation.duration("window", window, false);
-        maximumRequests = DomainValidation.positive("maximumRequests", maximumRequests);
+        window = DomainValidation.boundedDuration(
+                "window", window, false, DomainLimits.MAX_QUOTA_WINDOW);
+        maximumRequests = DomainValidation.boundedLong(
+                "maximumRequests", maximumRequests, 1, DomainLimits.MAX_TOKEN_OR_QUOTA);
     }
 }

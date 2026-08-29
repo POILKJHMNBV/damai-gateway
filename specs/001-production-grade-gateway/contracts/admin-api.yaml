@@ -31,6 +31,8 @@ paths:
               schema:
                 type: array
                 items: { $ref: '#/components/schemas/RouteSummary' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
   /internal/gateway/policies/validate:
     post:
       operationId: validatePolicyBundle
@@ -39,7 +41,7 @@ paths:
         content:
           application/json:
             schema:
-              type: object
+              description: Any bounded raw JSON value; the server preserves the exact source and returns all schema and semantic violations.
       responses:
         '200':
           description: Validation result; does not activate
@@ -47,6 +49,9 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ValidationResult' }
         '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
   /internal/gateway/policies/refresh:
     post:
       operationId: refreshPolicyBundle
@@ -58,14 +63,33 @@ paths:
               $ref: '#/components/schemas/ActivationCommand'
       responses:
         '202':
-          description: Refresh accepted
+          description: Refresh accepted; poll the returned operationId before expiresAt until a terminal status is available
           content:
             application/json:
               schema: { $ref: '#/components/schemas/RefreshAccepted' }
-        '409':
-          description: Refresh already in progress or version conflict
-        '503':
-          description: Policy source unavailable
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /internal/gateway/operations/{operationId}:
+    get:
+      operationId: getPolicyActivationOperation
+      parameters:
+        - name: operationId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Current activation operation status and terminal result when completed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ActivationOperation' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
 components:
   securitySchemes:
     oauth2:
@@ -80,17 +104,37 @@ components:
       description: Not authenticated
       content:
         application/problem+json:
-          schema: { $ref: '#/components/schemas/ProblemDetail' }
+          schema: { $ref: './problem-details.schema.json' }
     Forbidden:
       description: Not authorized
       content:
         application/problem+json:
-          schema: { $ref: '#/components/schemas/ProblemDetail' }
+          schema: { $ref: './problem-details.schema.json' }
     BadRequest:
       description: Invalid bundle
       content:
         application/problem+json:
-          schema: { $ref: '#/components/schemas/ProblemDetail' }
+          schema: { $ref: './problem-details.schema.json' }
+    NotFound:
+      description: Operation does not exist or has expired
+      content:
+        application/problem+json:
+          schema: { $ref: './problem-details.schema.json' }
+    Conflict:
+      description: Idempotency key, version admission or activation state conflict
+      content:
+        application/problem+json:
+          schema: { $ref: './problem-details.schema.json' }
+    PayloadTooLarge:
+      description: Raw candidate exceeds the configured byte limit
+      content:
+        application/problem+json:
+          schema: { $ref: './problem-details.schema.json' }
+    ServiceUnavailable:
+      description: Policy source or durable activation state is unavailable
+      content:
+        application/problem+json:
+          schema: { $ref: './problem-details.schema.json' }
   schemas:
     GatewayStatus:
       type: object
@@ -119,6 +163,7 @@ components:
     ValidationResult:
       type: object
       description: Version and checksum are omitted when the raw candidate fails before those fields can be read. Violations are sorted by path, code, then message.
+      additionalProperties: false
       required: [valid, violations]
       properties:
         valid: { type: boolean }
@@ -134,7 +179,7 @@ components:
               path: { type: string }
               message: { type: string }
     ActivationCommand:
-      description: PUBLISH carries a validated bundle; ROLLBACK carries only an exact snapshot key and idempotency key.
+      description: External PUBLISH carries bounded raw JSON for server validation; the internal activation command is created only from the validator-issued ValidatedRoutePolicyDocument. ROLLBACK carries only an exact snapshot key and idempotency key.
       oneOf:
         - $ref: '#/components/schemas/PublishActivation'
         - $ref: '#/components/schemas/RollbackActivation'
@@ -143,13 +188,13 @@ components:
     PublishActivation:
       type: object
       additionalProperties: false
-      required: [mode, bundle, idempotencyKey]
+      required: [mode, candidate, idempotencyKey]
       properties:
         mode: { const: PUBLISH }
-        bundle:
-          allOf:
-            - $ref: './route-policy.schema.json'
-            - required: [checksum]
+        candidate:
+          type: string
+          contentMediaType: application/json
+          description: Exact raw JSON text. The server preserves this UTF-8 source, enforces a 1 MiB UTF-8 limit, and runs Draft 2020-12, mapping, semantic and JCS/checksum validation before creating the internal trusted document.
         idempotencyKey: { type: string, minLength: 8, maxLength: 128 }
     RollbackActivation:
       type: object
@@ -167,21 +212,54 @@ components:
         idempotencyKey: { type: string, minLength: 8, maxLength: 128 }
     RefreshAccepted:
       type: object
-      required: [operationId, status]
+      additionalProperties: false
+      required: [operationId, status, acceptedAt, expiresAt]
       properties:
         operationId: { type: string, format: uuid }
         status: { type: string, enum: [ACCEPTED] }
-    ProblemDetail:
+        acceptedAt: { type: string, format: date-time }
+        expiresAt:
+          type: string
+          format: date-time
+          description: After this instant the operation may be removed and status lookup returns 404.
+    ActivationOperation:
       type: object
-      required: [type, title, status, code, traceId, timestamp]
+      additionalProperties: false
+      description: Bounded durable operation state. Defaults are a 10 minute in-progress lease, 24 hour completed TTL, and 10000 records. Capacity exhaustion rejects new operations instead of evicting in-progress records. A restart restores unexpired terminal records and reconciles nonterminal records with durable idempotency results; an unresolved expired lease completes as SOURCE_UNAVAILABLE with OPERATION_INTERRUPTED without replaying activation.
+      required: [operationId, status, acceptedAt, updatedAt, expiresAt]
       properties:
-        type: { type: string, format: uri-reference }
-        title: { type: string }
-        status: { type: integer }
-        detail: { type: string }
-        instance: { type: string, format: uri-reference }
-        code: { type: string }
-        traceId: { type: string }
-        requestId: { type: string }
-        routeId: { type: string }
-        timestamp: { type: string, format: date-time }
+        operationId: { type: string, format: uuid }
+        status: { type: string, enum: [ACCEPTED, IN_PROGRESS, COMPLETED] }
+        outcome:
+          type: string
+          enum: [ACTIVATED, ROLLED_BACK, UNCHANGED, REJECTED, CONFLICT, SOURCE_UNAVAILABLE]
+        version: { type: string }
+        checksum: { type: string, pattern: '^[a-f0-9]{64}$' }
+        decisionCode: { type: string }
+        acceptedAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        expiresAt:
+          type: string
+          format: date-time
+          description: Completed records expire after their bounded TTL; lookup then returns 404.
+        completedAt: { type: string, format: date-time }
+      allOf:
+        - if:
+            required: [status]
+            properties: { status: { const: COMPLETED } }
+          then:
+            required: [outcome, decisionCode, completedAt]
+          else:
+            not:
+              anyOf:
+                - required: [outcome]
+                - required: [version]
+                - required: [checksum]
+                - required: [decisionCode]
+                - required: [completedAt]
+        - if:
+            required: [outcome]
+            properties:
+              outcome: { enum: [ACTIVATED, ROLLED_BACK, UNCHANGED] }
+          then:
+            required: [version, checksum]

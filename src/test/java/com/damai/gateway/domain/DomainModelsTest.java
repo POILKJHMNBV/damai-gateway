@@ -12,6 +12,7 @@ import com.damai.gateway.domain.access.SignatureMetadata;
 import com.damai.gateway.domain.audit.AuditDecisionCode;
 import com.damai.gateway.domain.audit.AuditEventType;
 import com.damai.gateway.domain.audit.GatewayAuditEvent;
+import com.damai.gateway.domain.audit.PseudonymousIdentifier;
 import com.damai.gateway.domain.release.CanaryHashKey;
 import com.damai.gateway.domain.release.CanaryPolicy;
 import com.damai.gateway.domain.release.MissingIdentityAction;
@@ -59,6 +60,8 @@ class DomainModelsTest {
 
     private static final Instant NOW = Instant.parse("2026-08-26T00:00:00Z");
     private static final String CHECKSUM = "a".repeat(64);
+    private static final PseudonymousIdentifier PSEUDONYM =
+            new PseudonymousIdentifier("v1", CHECKSUM);
 
     @Test
     void routeBundleCopiesCollectionsAndValidatesReferences() {
@@ -199,10 +202,13 @@ class DomainModelsTest {
                 "subject", "user", null, null, Set.of("viewer"), Set.of("read"), AuthenticationMode.JWT,
                 "raw-token-id", NOW.plus(Duration.ofHours(1)));
         AccessDecision decision = AccessDecision.allow(200, principal,
-                Map.of("token", "raw-token", "decision", "accepted"));
+                Map.of("policyId", "access-v1"));
 
-        assertEquals("[REDACTED]", decision.auditAttributes().get("token"));
-        assertEquals("accepted", decision.auditAttributes().get("decision"));
+        assertEquals("access-v1", decision.auditAttributes().get("policyId"));
+        assertThrows(IllegalArgumentException.class,
+                () -> AccessDecision.allow(200, principal, Map.of("token", "raw-token")));
+        assertThrows(IllegalArgumentException.class,
+                () -> AccessDecision.allow(200, principal, Map.of("note", "secret-under-benign-key")));
         assertFalse(decision.toString().contains("subject"));
         assertFalse(decision.toString().contains("viewer"));
         assertFalse(decision.toString().contains("read"));
@@ -284,6 +290,8 @@ class DomainModelsTest {
         assertThrows(IllegalArgumentException.class, () -> new TrafficDecision(
                 TrafficDecisionType.ALLOW, "rush", 0, Duration.ofSeconds(1), "ALLOWED"));
         assertThrows(IllegalArgumentException.class, () -> new TrafficDecision(
+                TrafficDecisionType.DEGRADED_ALLOW, "rush", 0, Duration.ofSeconds(1), "DEGRADED"));
+        assertThrows(IllegalArgumentException.class, () -> new TrafficDecision(
                 TrafficDecisionType.REJECT, "rush", 0, null, "RATE_LIMITED"));
     }
 
@@ -330,25 +338,55 @@ class DomainModelsTest {
         assertThrows(UnsupportedOperationException.class, () -> immutablePolicy.hashKeyPriority().clear());
 
         Map<String, String> attributes = new HashMap<>();
-        attributes.put("secret", "do-not-publish");
-        attributes.put("authorization", "Bearer raw-token");
-        attributes.put("safe", "published");
+        attributes.put("policyId", "published");
         GatewayAuditEvent event = new GatewayAuditEvent("event", NOW, "trace", "request", "route",
-                AuditEventType.SIGNATURE_FAILED, AuditDecisionCode.INVALID_SIGNATURE, "subject-hash", "ip-hash",
+                AuditEventType.SIGNATURE_FAILED, AuditDecisionCode.INVALID_SIGNATURE, PSEUDONYM, PSEUDONYM,
                 "channel", 403, 0, "v1", attributes);
-        attributes.put("safe", "mutable-source");
+        attributes.put("policyId", "mutable-source");
 
-        assertEquals("[REDACTED]", event.safeAttributes().get("secret"));
-        assertEquals("[REDACTED]", event.safeAttributes().get("authorization"));
-        assertEquals("published", event.safeAttributes().get("safe"));
+        assertEquals("published", event.safeAttributes().get("policyId"));
         assertThrows(UnsupportedOperationException.class, () -> event.safeAttributes().put("x", "y"));
-        assertFalse(event.toString().contains("do-not-publish"));
+        assertThrows(IllegalArgumentException.class, () -> new GatewayAuditEvent(
+                "event", NOW, "trace", "request", "route", AuditEventType.SIGNATURE_FAILED,
+                AuditDecisionCode.INVALID_SIGNATURE, null, null, null, 403, 0, "v1",
+                Map.of("note", "secret-under-benign-key")));
+        assertThrows(IllegalArgumentException.class, () -> new GatewayAuditEvent(
+                "event", NOW, "trace", "request", "route", AuditEventType.SIGNATURE_FAILED,
+                AuditDecisionCode.INVALID_SIGNATURE, null, null, null, 403, 0, "v1",
+                Map.of("policyId", "line1\nline2")));
+        assertThrows(IllegalArgumentException.class,
+                () -> new PseudonymousIdentifier("v1", "192.0.2.1"));
+        assertFalse(PSEUDONYM.toString().contains(CHECKSUM));
+        assertFalse(event.toString().contains(CHECKSUM));
         assertFalse(new com.damai.gateway.domain.traffic.TrafficIdentity(
-                "route", "channel", "principal-secret", "device-secret", "192.0.2.1", "fingerprint-secret")
+                "route", "channel", "principal-secret", "device-secret", "192.0.2.1")
                 .toString().contains("principal-secret"));
         assertFalse(new com.damai.gateway.domain.traffic.TrafficIdentity(
-                "route", "channel", "principal-secret", "device-secret", "192.0.2.1", "fingerprint-secret")
+                "route", "channel", "principal-secret", "device-secret", "192.0.2.1")
                 .toString().contains("192.0.2.1"));
+    }
+
+    @Test
+    void policyModelsRejectValuesBeyondUnifiedHardLimits() {
+        assertThrows(IllegalArgumentException.class, () -> new RetryPolicy(
+                DomainLimits.MAX_RETRY_ATTEMPTS + 1, Set.of(HttpMethod.GET), Set.of(503), Set.of(),
+                Duration.ZERO, Duration.ZERO, Duration.ofSeconds(1)));
+        assertThrows(IllegalArgumentException.class, () -> new ResiliencePolicy(
+                DomainLimits.MAX_CONNECT_TIMEOUT.plusMillis(1), Duration.ofSeconds(1),
+                new CircuitBreakerPolicy(10, 5000, Duration.ofMillis(500), Duration.ofSeconds(5)),
+                new RetryPolicy(1, Set.of(HttpMethod.GET), Set.of(503), Set.of(), Duration.ZERO, Duration.ZERO,
+                        Duration.ofSeconds(1)),
+                FallbackMode.PROBLEM_DETAIL, null));
+        assertThrows(IllegalArgumentException.class,
+                () -> new TokenBucket(DomainLimits.MAX_TOKEN_REPLENISH_RATE + 1, 10, 1));
+        assertThrows(IllegalArgumentException.class, () -> new LocalConcurrencyPolicy(
+                1, Duration.ZERO, DomainLimits.MAX_LOCAL_QUEUE + 1));
+        assertThrows(IllegalArgumentException.class,
+                () -> routeWithUri(URI.create("lb://items?internal=true")));
+        assertThrows(IllegalArgumentException.class, () -> new CanaryPolicy(
+                "duplicate-key", true, 100, Set.of(), Set.of(), Set.of(),
+                List.of(CanaryHashKey.SUBJECT, CanaryHashKey.SUBJECT), "salt-v1",
+                target("stable"), target("canary"), MissingIdentityAction.STABLE));
     }
 
     private static GatewayRoutePolicy route() {

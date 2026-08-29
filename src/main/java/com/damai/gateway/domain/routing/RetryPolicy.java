@@ -1,6 +1,7 @@
 package com.damai.gateway.domain.routing;
 
 import com.damai.gateway.domain.DomainValidation;
+import com.damai.gateway.domain.DomainLimits;
 
 import java.time.Duration;
 import java.util.Set;
@@ -31,18 +32,23 @@ public record RetryPolicy(
 
     /** 创建重试策略并校验次数、状态码、时限及非幂等安全条件。 */
     public RetryPolicy {
-        if (maxAttempts < 1) {
-            throw new IllegalArgumentException("maxAttempts must be at least one");
-        }
+        maxAttempts = DomainValidation.boundedInt(
+                "maxAttempts", maxAttempts, 1, DomainLimits.MAX_RETRY_ATTEMPTS);
         methods = DomainValidation.immutableSet("methods", methods);
         statuses = DomainValidation.immutableSet("statuses", statuses);
         if (statuses.stream().anyMatch(status -> status < 100 || status > 599)) {
             throw new IllegalArgumentException("statuses must be HTTP status codes");
         }
         exceptions = DomainValidation.immutableSet("exceptions", exceptions);
-        backoff = DomainValidation.duration("backoff", backoff, true);
-        jitter = DomainValidation.duration("jitter", jitter, true);
-        totalBudget = DomainValidation.duration("totalBudget", totalBudget, false);
+        DomainValidation.maximumSize("methods", methods.size(), HttpMethod.values().length - 2);
+        DomainValidation.maximumSize("statuses", statuses.size(), 16);
+        DomainValidation.maximumSize("exceptions", exceptions.size(), 16);
+        backoff = DomainValidation.boundedDuration(
+                "backoff", backoff, true, DomainLimits.MAX_RETRY_BACKOFF);
+        jitter = DomainValidation.boundedDuration(
+                "jitter", jitter, true, DomainLimits.MAX_RETRY_BACKOFF);
+        totalBudget = DomainValidation.boundedDuration(
+                "totalBudget", totalBudget, false, DomainLimits.MAX_RETRY_TOTAL_BUDGET);
         if (jitter.compareTo(backoff) > 0) {
             throw new IllegalArgumentException("jitter must not exceed backoff");
         }

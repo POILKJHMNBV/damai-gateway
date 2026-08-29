@@ -15,8 +15,8 @@ import java.util.Map;
  * @param routeId 稳定路由标识
  * @param eventType 审计事件类型
  * @param decisionCode 稳定决策码
- * @param subjectHash 可选主体哈希，禁止使用主体明文
- * @param clientIpHash 可选客户端地址哈希，禁止使用地址明文
+ * @param subjectHash 可选主体 HMAC 伪名，禁止使用主体明文
+ * @param clientIpHash 可选客户端地址 HMAC 伪名，禁止使用地址明文
  * @param channelId 可选渠道标识
  * @param status 最终 HTTP 状态码，范围 100～599
  * @param latencyMs 处理耗时，单位毫秒且不得为负
@@ -31,13 +31,26 @@ public record GatewayAuditEvent(
         String routeId,
         AuditEventType eventType,
         AuditDecisionCode decisionCode,
-        String subjectHash,
-        String clientIpHash,
+        PseudonymousIdentifier subjectHash,
+        PseudonymousIdentifier clientIpHash,
         String channelId,
         int status,
         long latencyMs,
         String policyVersion,
         Map<String, String> safeAttributes) {
+
+    /** 审计事件允许跨进程发布的低基数分类属性键。 */
+    private static final java.util.Set<String> SAFE_ATTRIBUTE_KEYS = java.util.Set.of(
+            "configVersion",
+            "credentialVersion",
+            "dependency",
+            "failureMode",
+            "operation",
+            "policyId",
+            "rateLimitMode",
+            "reasonCategory",
+            "source",
+            "target");
 
     /** 创建审计事件并在领域边界完成字段校验、属性脱敏与防御复制。 */
     public GatewayAuditEvent {
@@ -51,16 +64,15 @@ public record GatewayAuditEvent(
         if (eventType == null || decisionCode == null) {
             throw new IllegalArgumentException("eventType and decisionCode must not be null");
         }
-        subjectHash = DomainValidation.optionalText("subjectHash", subjectHash);
-        clientIpHash = DomainValidation.optionalText("clientIpHash", clientIpHash);
         channelId = DomainValidation.optionalText("channelId", channelId);
         status = DomainValidation.statusCode("status", status);
         if (latencyMs < 0) {
             throw new IllegalArgumentException("latencyMs must be non-negative");
         }
         policyVersion = DomainValidation.requiredText("policyVersion", policyVersion);
-        // 审计消息可能离开当前进程，必须在构造阶段清除敏感属性值。
-        safeAttributes = DomainValidation.sanitizedAttributes(safeAttributes);
+        // 审计消息可能离开当前进程，未知属性必须在领域边界直接拒绝。
+        safeAttributes = DomainValidation.validatedSafeAttributes(
+                "safeAttributes", safeAttributes, SAFE_ATTRIBUTE_KEYS);
     }
 
     /** 输出审计摘要，仅展示安全字段和附加属性数量。 */
@@ -68,8 +80,9 @@ public record GatewayAuditEvent(
     public String toString() {
         return "GatewayAuditEvent[eventId=" + eventId + ", occurredAt=" + occurredAt + ", traceId=" + traceId
                 + ", requestId=" + requestId + ", routeId=" + routeId + ", eventType=" + eventType
-                + ", decisionCode=" + decisionCode + ", subjectHash=" + subjectHash + ", clientIpHash="
-                + clientIpHash + ", channelId=" + channelId + ", status=" + status + ", latencyMs=" + latencyMs
+                + ", decisionCode=" + decisionCode + ", subjectHashPresent=" + (subjectHash != null)
+                + ", clientIpHashPresent=" + (clientIpHash != null) + ", channelPresent=" + (channelId != null)
+                + ", status=" + status + ", latencyMs=" + latencyMs
                 + ", policyVersion=" + policyVersion + ", safeAttributeCount=" + safeAttributes.size() + "]";
     }
 

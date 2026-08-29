@@ -11,7 +11,5 @@ public enum TrafficDimension {
     /** 可信代理链解析的客户端地址维度。 */
     IP,
     /** 受控设备标识维度。 */
-    DEVICE,
-    /** 经隐私评审后使用的匿名指纹维度。 */
-    ANONYMOUS_FINGERPRINT
+    DEVICE
 }
