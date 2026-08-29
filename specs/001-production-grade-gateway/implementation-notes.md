@@ -329,3 +329,22 @@ This section supersedes the earlier incomplete audit for the current working tre
   0 bug、0 error、0 warning。
 - 固定 Java/Spring/Maven 基线未修改；T025 仍未勾选且未实现。未 commit、未 push，
   未执行任何 Git 暂存区变更命令，原有暂存日志文件未修改。
+
+## 2026-08-29 — T023 strict JSON and malformed-shape robustness remediation
+
+本次仅重新打开并完成 T023；T022、T024 保持已完成，未执行 T025 或其他相邻任务，未修改
+JCS 算法、激活/水位/幂等、Nacos、持久化或 RouteDefinition。
+
+- `RoutePolicyValidationService` 现在通过显式 parser token 消费拒绝合法根文档后的第二个
+  JSON 值，并将 ObjectMapper 测试注入构造器收窄为包内可见；所有宽松 parser flags 均在
+  边界固定关闭，同时开启重复键检测。
+- 语义收集对根值、`routes`/策略容器、路由数组元素、methods/protocol/retry/policy 元素的
+  错误类型增加类型护栏；即使 schema-invalid 输入进入语义阶段，也只返回安全、稳定排序的
+  `PolicyViolation`，不抛出 NPE/实现异常，不回显 raw JSON。
+- T023 窄测试新增 trailing token、重复键与宽松 JSON 语法、`routes` 为 object、错误容器/元素
+  类型、稳定排序和脱敏断言；定向测试 `RoutePolicyValidationServiceTest`：8 tests，0 failure/error。
+
+### Validation evidence
+
+- 最终执行 `mvn -B -ntp clean verify`：通过；T022–T024 相关测试与全量质量门禁通过。
+- 未 commit、未 push、未运行 `$speckit-converge`；T025 及后续任务保持未勾选。

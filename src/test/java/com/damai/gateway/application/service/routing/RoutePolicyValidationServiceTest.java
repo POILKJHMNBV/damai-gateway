@@ -6,13 +6,18 @@ import com.damai.gateway.application.port.in.routing.ValidateRoutePolicyCommand;
 import com.damai.gateway.application.port.in.routing.ValidationResult;
 
 import com.damai.gateway.domain.routing.RoutePolicyBundle;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.NullNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.databind.node.TextNode;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.util.Comparator;
 import java.util.List;
+import java.lang.reflect.Modifier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -105,6 +110,116 @@ class RoutePolicyValidationServiceTest {
                 .satisfies(exception -> assertThat(((RoutePolicyValidationException) exception)
                         .result().violations()).extracting(PolicyViolation::code)
                         .contains("POLICY_KEY_MISMATCH"));
+    }
+
+    /** 合法根文档后出现第二个 JSON 值时必须拒绝，且错误结果不得带出后续 raw JSON。 */
+    @Test
+    void shouldRejectTrailingJsonToken() {
+        String trailingSecret = "{\"rawSecret\":\"do-not-leak\"}";
+        String raw = RoutePolicyTestDocuments.raw(RoutePolicyTestDocuments.validWithChecksum())
+                + "\n" + trailingSecret;
+
+        ValidationResult result = service.validate(new ValidateRoutePolicyCommand(new RoutePolicyCandidate(raw)));
+
+        assertThat(result.violations()).containsExactly(
+                new PolicyViolation("TRAILING_JSON_TOKEN", "$", "candidate must contain exactly one JSON value"));
+        assertThat(result.toString()).doesNotContain(trailingSecret, "do-not-leak");
+    }
+
+    /** 宽松 mapper 只能作为包内测试输入，服务仍必须固定拒绝所有非标准 JSON 语法。 */
+    @Test
+    void shouldKeepMapperInjectionNonPublicAndForceStrictJsonSyntax() throws NoSuchMethodException {
+        var injectionConstructor = RoutePolicyValidationService.class.getDeclaredConstructor(ObjectMapper.class);
+        assertThat(Modifier.isPublic(injectionConstructor.getModifiers())).isFalse();
+
+        ObjectMapper permissiveMapper = new ObjectMapper()
+                .enable(
+                        JsonParser.Feature.ALLOW_COMMENTS,
+                        JsonParser.Feature.ALLOW_YAML_COMMENTS,
+                        JsonParser.Feature.ALLOW_UNQUOTED_FIELD_NAMES,
+                        JsonParser.Feature.ALLOW_SINGLE_QUOTES,
+                        JsonParser.Feature.ALLOW_NUMERIC_LEADING_ZEROS,
+                        JsonParser.Feature.ALLOW_LEADING_PLUS_SIGN_FOR_NUMBERS,
+                        JsonParser.Feature.ALLOW_LEADING_DECIMAL_POINT_FOR_NUMBERS,
+                        JsonParser.Feature.ALLOW_TRAILING_DECIMAL_POINT_FOR_NUMBERS,
+                        JsonParser.Feature.ALLOW_NON_NUMERIC_NUMBERS,
+                        JsonParser.Feature.ALLOW_MISSING_VALUES,
+                        JsonParser.Feature.ALLOW_TRAILING_COMMA)
+                .disable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
+        RoutePolicyValidationService strictService = new RoutePolicyValidationService(permissiveMapper);
+
+        for (String syntax : List.of(
+                "{\"value\":1,\"value\":2}",
+                "{\"value\":1} // comment",
+                "{'value':1}",
+                "{value:1}",
+                "{\"value\":NaN}",
+                "{\"value\":01}",
+                "{\"value\":+1}",
+                "{\"value\":.1}",
+                "{\"value\":1.}",
+                "{\"value\":[1,,2]}",
+                "{\"value\":1,}")) {
+            ValidationResult result = strictService.validate(new ValidateRoutePolicyCommand(
+                    new RoutePolicyCandidate(syntax)));
+            assertThat(result.violations()).containsExactly(
+                    new PolicyViolation("MALFORMED_JSON", "$", "candidate is not valid JSON"));
+        }
+    }
+
+    /** routes 为 object 时只返回 schema 违规，不在跨字段语义遍历中触发空引用。 */
+    @Test
+    void shouldReportRoutesObjectAsSchemaViolationWithoutLeakingRawJson() {
+        ObjectNode document = RoutePolicyTestDocuments.validWithChecksum();
+        document.set("routes", RoutePolicyTestDocuments.MAPPER.createObjectNode().put("rawSecret", "do-not-leak"));
+
+        ValidationResult result = service.validate(new ValidateRoutePolicyCommand(
+                new RoutePolicyCandidate(RoutePolicyTestDocuments.raw(document))));
+
+        assertThat(result.valid()).isFalse();
+        assertThat(result.violations()).extracting(PolicyViolation::code).contains("SCHEMA_TYPE");
+        assertThat(result.toString()).doesNotContain("rawSecret", "do-not-leak");
+    }
+
+    /** 根值、错误容器和错误元素类型均只能产生稳定排序的安全违规项。 */
+    @Test
+    void shouldSafelyCollectViolationsForWrongContainersAndElements() {
+        ObjectNode routesObject = RoutePolicyTestDocuments.validWithChecksum();
+        routesObject.set("routes", RoutePolicyTestDocuments.MAPPER.createObjectNode().put("rawSecret", "do-not-leak"));
+
+        ObjectNode routeElement = RoutePolicyTestDocuments.validWithChecksum();
+        ((ArrayNode) routeElement.path("routes")).set(0, TextNode.valueOf("raw-route-element"));
+
+        ObjectNode methodsObject = RoutePolicyTestDocuments.validWithChecksum();
+        ((ObjectNode) methodsObject.path("routes").get(0)).set("methods", RoutePolicyTestDocuments.MAPPER.createObjectNode());
+
+        ObjectNode securityContainer = RoutePolicyTestDocuments.validWithChecksum();
+        securityContainer.set("securityPolicies", RoutePolicyTestDocuments.MAPPER.createArrayNode());
+
+        ObjectNode policyElements = RoutePolicyTestDocuments.validWithChecksum();
+        ObjectNode trafficPolicies = (ObjectNode) policyElements.path("trafficPolicies");
+        trafficPolicies.set("orders-limit", RoutePolicyTestDocuments.MAPPER.createArrayNode());
+        ((ObjectNode) policyElements.path("canaryPolicies")).set("orders-canary", NullNode.instance);
+        ((ObjectNode) policyElements.path("resiliencePolicies")).set("orders-default", TextNode.valueOf("raw-policy-element"));
+
+        Comparator<PolicyViolation> order = Comparator.comparing(PolicyViolation::path)
+                .thenComparing(PolicyViolation::code)
+                .thenComparing(PolicyViolation::message);
+        List<String> rawCandidates = List.of(
+                "null", "[]", "\"scalar\"", "42",
+                RoutePolicyTestDocuments.raw(routesObject),
+                RoutePolicyTestDocuments.raw(routeElement),
+                RoutePolicyTestDocuments.raw(methodsObject),
+                RoutePolicyTestDocuments.raw(securityContainer),
+                RoutePolicyTestDocuments.raw(policyElements));
+
+        for (String raw : rawCandidates) {
+            ValidationResult result = service.validate(new ValidateRoutePolicyCommand(new RoutePolicyCandidate(raw)));
+            assertThat(result.valid()).isFalse();
+            assertThat(result.violations()).isNotEmpty().isSortedAccordingTo(order);
+            assertThat(result.toString()).doesNotContain(
+                    "rawSecret", "do-not-leak", "raw-route-element", "raw-policy-element");
+        }
     }
 
     /** malformed JSON 不得泄漏原文，且 version/checksum 摘要均为空。 */

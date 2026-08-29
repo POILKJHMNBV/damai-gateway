@@ -32,11 +32,13 @@ import com.damai.gateway.domain.traffic.QuotaWindow;
 import com.damai.gateway.domain.traffic.TokenBucket;
 import com.damai.gateway.domain.traffic.TrafficDimension;
 import com.damai.gateway.domain.traffic.TrafficPolicy;
-import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
+import java.io.IOException;
 import java.net.URI;
 import java.time.Duration;
 import java.time.OffsetDateTime;
@@ -47,6 +49,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 
@@ -67,18 +70,44 @@ public final class RoutePolicyValidationService implements RoutePolicyValidation
 
     /** 创建使用 route-policy classpath schema 的校验服务。 */
     public RoutePolicyValidationService() {
-        this(new ObjectMapper()
-                .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY));
+        this(new ObjectMapper());
     }
 
     /**
-     * 创建可注入 JSON mapper 的校验服务，便于契约测试复用同一解析设置。
+     * 创建校验服务；该构造器只在本包可见，避免外部调用方改变安全解析规则。
      *
-     * @param mapper 只用于 raw JSON 树解析的 mapper
+     * @param mapper 测试使用的 mapper；宽松 parser flags 会在本边界被强制关闭
      */
-    public RoutePolicyValidationService(ObjectMapper mapper) {
-        this.mapper = mapper.copy().enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY);
+    RoutePolicyValidationService(ObjectMapper mapper) {
+        this.mapper = strictJsonMapper(mapper);
         this.schemaValidator = new Draft202012SchemaValidator(this.mapper);
+    }
+
+    /**
+     * 固定为单一严格 JSON 语法配置，不能由注入的 mapper 放宽重复键或非标准语法。
+     *
+     * @param source 构造器调用方提供的 mapper
+     * @return 已收紧 parser flags 的独立 mapper
+     */
+    private static ObjectMapper strictJsonMapper(ObjectMapper source) {
+        Objects.requireNonNull(source, "mapper must not be null");
+        return source.copy()
+                .disable(
+                        JsonParser.Feature.ALLOW_COMMENTS,
+                        JsonParser.Feature.ALLOW_YAML_COMMENTS,
+                        JsonParser.Feature.ALLOW_UNQUOTED_FIELD_NAMES,
+                        JsonParser.Feature.ALLOW_SINGLE_QUOTES,
+                        JsonParser.Feature.ALLOW_UNQUOTED_CONTROL_CHARS,
+                        JsonParser.Feature.ALLOW_BACKSLASH_ESCAPING_ANY_CHARACTER,
+                        JsonParser.Feature.ALLOW_NUMERIC_LEADING_ZEROS,
+                        JsonParser.Feature.ALLOW_LEADING_PLUS_SIGN_FOR_NUMBERS,
+                        JsonParser.Feature.ALLOW_LEADING_DECIMAL_POINT_FOR_NUMBERS,
+                        JsonParser.Feature.ALLOW_TRAILING_DECIMAL_POINT_FOR_NUMBERS,
+                        JsonParser.Feature.ALLOW_NON_NUMERIC_NUMBERS,
+                        JsonParser.Feature.ALLOW_MISSING_VALUES,
+                        JsonParser.Feature.ALLOW_TRAILING_COMMA)
+                .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+                .enable(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY);
     }
 
     /**
@@ -113,9 +142,17 @@ public final class RoutePolicyValidationService implements RoutePolicyValidation
     private Evaluation evaluate(ValidateRoutePolicyCommand command) {
         RoutePolicyCandidate candidate = command.candidate();
         JsonNode root;
-        try {
-            root = mapper.readTree(candidate.json());
-        } catch (JsonProcessingException exception) {
+        try (JsonParser parser = mapper.createParser(candidate.json())) {
+            root = mapper.readTree(parser);
+            if (root != null) {
+                // readTree 只消费一个根值；必须主动读取下一个 token，防止“合法文档 + 第二个值”被接受。
+                JsonToken trailingToken = parser.nextToken();
+                if (trailingToken != null) {
+                    return new Evaluation(invalid(Optional.empty(), Optional.empty(), List.of(
+                            violation("TRAILING_JSON_TOKEN", "$", "candidate must contain exactly one JSON value"))), null);
+                }
+            }
+        } catch (IOException exception) {
             return new Evaluation(invalid(Optional.empty(), Optional.empty(), List.of(
                     violation("MALFORMED_JSON", "$", "candidate is not valid JSON"))), null);
         }
@@ -126,13 +163,20 @@ public final class RoutePolicyValidationService implements RoutePolicyValidation
 
         Optional<String> version = readableVersion(root);
         Optional<String> checksum = readableChecksum(root);
-        List<PolicyViolation> violations = new ArrayList<>(schemaValidator.validate(root));
-        // 语义层仍只操作 JsonNode，并使用缺失节点的安全读取；因此 schema 失败时也能继续
-        // 汇总可判定的跨字段违规，但只有全部规则通过后才允许构造领域对象。
-        if (root.isObject()) {
-            collectSemanticViolations(root, violations);
+        List<PolicyViolation> violations = new ArrayList<>();
+        try {
+            violations.addAll(schemaValidator.validate(root));
+            // 语义层仍只操作 JsonNode，并使用类型护栏安全读取；因此 schema 失败时也能继续
+            // 汇总可判定的跨字段违规，但只有全部规则通过后才允许构造领域对象。
+            if (root.isObject()) {
+                collectSemanticViolations(root, violations);
+            }
+            collectChecksumViolation(root, violations);
+        } catch (RuntimeException exception) {
+            // 坏容器不能把管理校验边界变成 500；固定文本也避免实现异常或 raw JSON 外泄。
+            violations.add(violation("VALIDATION_BOUNDARY_ERROR", "$",
+                    "candidate cannot be safely validated"));
         }
-        collectChecksumViolation(root, violations);
 
         RoutePolicyBundle bundle = null;
         if (violations.isEmpty()) {
@@ -160,12 +204,25 @@ public final class RoutePolicyValidationService implements RoutePolicyValidation
         collectPolicyKeyViolations(root.path("trafficPolicies"), "trafficPolicies", violations);
         collectPolicyKeyViolations(root.path("canaryPolicies"), "canaryPolicies", violations);
 
+        JsonNode routes = root.get("routes");
+        if (routes == null || !routes.isArray()) {
+            // schema 已负责报告容器类型；这里不把错误容器当作数组继续遍历。
+            collectRetryAndTrafficSemantics(root, violations);
+            collectCanarySemantics(root, violations);
+            return;
+        }
+
         Set<String> routeIds = new LinkedHashSet<>();
         List<RoutePath> enabledPaths = new ArrayList<>();
-        for (int index = 0; index < root.path("routes").size(); index++) {
-            JsonNode route = root.path("routes").get(index);
+        for (int index = 0; index < routes.size(); index++) {
+            JsonNode route = routes.get(index);
+            if (route == null || !route.isObject()) {
+                // schema 已报告元素类型错误；跳过该元素，保证语义收集只处理对象。
+                continue;
+            }
             String path = "$.routes[" + index + "]";
-            if (!routeIds.add(route.path("routeId").asText())) {
+            JsonNode routeId = route.get("routeId");
+            if (routeId != null && routeId.isTextual() && !routeIds.add(routeId.textValue())) {
                 violations.add(violation("DUPLICATE_ROUTE_ID", path + ".routeId", "routeId must be unique"));
             }
             collectReference(route, root, path, "securityPolicyRef", "securityPolicies", true, violations);
@@ -173,9 +230,13 @@ public final class RoutePolicyValidationService implements RoutePolicyValidation
             collectReference(route, root, path, "trafficPolicyRef", "trafficPolicies", false, violations);
             collectReference(route, root, path, "canaryPolicyRef", "canaryPolicies", false, violations);
             collectRouteSemanticViolations(route, root, path, violations);
-            if (route.path("enabled").asBoolean(false)) {
+            JsonNode paths = route.get("paths");
+            if (route.path("enabled").asBoolean(false) && paths != null && paths.isArray()) {
                 List<RoutePath> currentPaths = new ArrayList<>();
-                for (JsonNode routePath : route.path("paths")) {
+                for (JsonNode routePath : paths) {
+                    if (!routePath.isTextual()) {
+                        continue;
+                    }
                     String current = routePath.asText();
                     for (RoutePath previous : enabledPaths) {
                         if (pathsOverlap(previous.path(), current)
@@ -197,10 +258,14 @@ public final class RoutePolicyValidationService implements RoutePolicyValidation
 
     /** 校验 map key 与对象内部 policyId 一致，且不把不可信键放入领域映射。 */
     private static void collectPolicyKeyViolations(JsonNode policies, String field, List<PolicyViolation> violations) {
+        if (!policies.isObject()) {
+            return;
+        }
         Iterator<Map.Entry<String, JsonNode>> entries = policies.fields();
         while (entries.hasNext()) {
             Map.Entry<String, JsonNode> entry = entries.next();
-            if (!entry.getKey().equals(entry.getValue().path("policyId").asText())) {
+            if (entry.getValue().isObject()
+                    && !entry.getKey().equals(entry.getValue().path("policyId").asText())) {
                 violations.add(violation("POLICY_KEY_MISMATCH", "$." + field + "." + entry.getKey() + ".policyId",
                         "map key must equal policyId"));
             }
@@ -218,7 +283,11 @@ public final class RoutePolicyValidationService implements RoutePolicyValidation
             }
             return;
         }
-        if (!root.path(policyCollection).has(reference.asText())) {
+        JsonNode policies = root.get(policyCollection);
+        if (!reference.isTextual() || policies == null || !policies.isObject()) {
+            return;
+        }
+        if (!policies.has(reference.textValue())) {
             violations.add(violation("MISSING_REFERENCE", path + "." + field, "referenced policy does not exist"));
         }
     }
@@ -226,30 +295,42 @@ public final class RoutePolicyValidationService implements RoutePolicyValidation
     /** 校验 URI、方法以及流式、加密、缓存之间的安全组合。 */
     private static void collectRouteSemanticViolations(
             JsonNode route, JsonNode root, String path, List<PolicyViolation> violations) {
-        try {
-            URI uri = URI.create(route.path("uri").asText());
-            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(java.util.Locale.ROOT);
-            if (!(scheme.equals("lb") || scheme.equals("https")) || uri.getHost() == null
-                    || uri.getHost().isBlank() || uri.getUserInfo() != null
-                    || uri.getQuery() != null || uri.getFragment() != null) {
-                violations.add(violation("UNSAFE_URI", path + ".uri", "URI must be a host-only lb or https target"));
-            }
-        } catch (IllegalArgumentException exception) {
-            violations.add(violation("UNSAFE_URI", path + ".uri", "URI is not a safe downstream target"));
-        }
-        for (int index = 0; index < route.path("methods").size(); index++) {
-            String method = route.path("methods").get(index).asText();
-            if (method.equals("CONNECT") || method.equals("TRACE")) {
-                violations.add(violation("METHOD_NOT_ALLOWED", path + ".methods[" + index + "]",
-                        "CONNECT and TRACE are not approved"));
+        JsonNode uriNode = route.get("uri");
+        if (uriNode != null && uriNode.isTextual()) {
+            try {
+                URI uri = URI.create(uriNode.textValue());
+                String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(java.util.Locale.ROOT);
+                if (!(scheme.equals("lb") || scheme.equals("https")) || uri.getHost() == null
+                        || uri.getHost().isBlank() || uri.getUserInfo() != null
+                        || uri.getQuery() != null || uri.getFragment() != null) {
+                    violations.add(violation("UNSAFE_URI", path + ".uri", "URI must be a host-only lb or https target"));
+                }
+            } catch (IllegalArgumentException exception) {
+                violations.add(violation("UNSAFE_URI", path + ".uri", "URI is not a safe downstream target"));
             }
         }
-        JsonNode protocol = route.path("protocolPolicy");
-        JsonNode security = root.path("securityPolicies").path(route.path("securityPolicyRef").asText());
+        JsonNode methods = route.get("methods");
+        if (methods != null && methods.isArray()) {
+            for (int index = 0; index < methods.size(); index++) {
+                JsonNode methodNode = methods.get(index);
+                if (methodNode != null && methodNode.isTextual()
+                        && (methodNode.textValue().equals("CONNECT") || methodNode.textValue().equals("TRACE"))) {
+                    violations.add(violation("METHOD_NOT_ALLOWED", path + ".methods[" + index + "]",
+                            "CONNECT and TRACE are not approved"));
+                }
+            }
+        }
+        JsonNode protocol = route.get("protocolPolicy");
+        if (protocol == null || !protocol.isObject()) {
+            return;
+        }
+        JsonNode securityPolicies = root.get("securityPolicies");
+        JsonNode security = securityPolicies != null && securityPolicies.isObject()
+                ? securityPolicies.get(route.path("securityPolicyRef").asText()) : null;
         boolean streaming = protocol.path("streaming").asBoolean(false);
         boolean websocket = protocol.path("websocket").asBoolean(false);
         boolean cache = protocol.path("responseCacheEnabled").asBoolean(false);
-        boolean encrypted = security.isObject()
+        boolean encrypted = security != null && security.isObject()
                 && (!"NONE".equals(security.path("requestEncryptionMode").asText())
                         || !"NONE".equals(security.path("responseEncryptionMode").asText()));
         if (websocket && !streaming) {
@@ -268,44 +349,68 @@ public final class RoutePolicyValidationService implements RoutePolicyValidation
 
     /** 校验重试安全条件和令牌桶内部关系。 */
     private static void collectRetryAndTrafficSemantics(JsonNode root, List<PolicyViolation> violations) {
-        Iterator<Map.Entry<String, JsonNode>> resilience = root.path("resiliencePolicies").fields();
-        while (resilience.hasNext()) {
-            Map.Entry<String, JsonNode> entry = resilience.next();
-            JsonNode retry = entry.getValue().path("retry");
-            boolean nonIdempotent = false;
-            for (JsonNode method : retry.path("methods")) {
-                if (Set.of("POST", "PUT", "PATCH", "DELETE").contains(method.asText())) {
-                    nonIdempotent = true;
+        JsonNode resiliencePolicies = root.get("resiliencePolicies");
+        if (resiliencePolicies != null && resiliencePolicies.isObject()) {
+            Iterator<Map.Entry<String, JsonNode>> resilience = resiliencePolicies.fields();
+            while (resilience.hasNext()) {
+                Map.Entry<String, JsonNode> entry = resilience.next();
+                if (!entry.getValue().isObject()) {
+                    continue;
+                }
+                JsonNode retry = entry.getValue().get("retry");
+                if (retry == null || !retry.isObject()) {
+                    continue;
+                }
+                boolean nonIdempotent = false;
+                JsonNode retryMethods = retry.get("methods");
+                if (retryMethods != null && retryMethods.isArray()) {
+                    for (JsonNode method : retryMethods) {
+                        if (method.isTextual() && Set.of("POST", "PUT", "PATCH", "DELETE").contains(method.textValue())) {
+                            nonIdempotent = true;
+                        }
+                    }
+                }
+                if (nonIdempotent && (!retry.path("allowNonIdempotent").asBoolean(false)
+                        || !retry.path("requireIdempotencyKey").asBoolean(false))) {
+                    violations.add(violation("UNSAFE_NON_IDEMPOTENT_RETRY", "$.resiliencePolicies." + entry.getKey() + ".retry",
+                            "non-idempotent retry requires explicit authorization and idempotency key"));
+                }
+                if (retry.path("jitterMillis").asLong() > retry.path("backoffMillis").asLong()) {
+                    violations.add(violation("JITTER_EXCEEDS_BACKOFF", "$.resiliencePolicies." + entry.getKey() + ".retry.jitterMillis",
+                            "jitter must not exceed backoff"));
                 }
             }
-            if (nonIdempotent && (!retry.path("allowNonIdempotent").asBoolean(false)
-                    || !retry.path("requireIdempotencyKey").asBoolean(false))) {
-                violations.add(violation("UNSAFE_NON_IDEMPOTENT_RETRY", "$.resiliencePolicies." + entry.getKey() + ".retry",
-                        "non-idempotent retry requires explicit authorization and idempotency key"));
-            }
-            if (retry.path("jitterMillis").asLong() > retry.path("backoffMillis").asLong()) {
-                violations.add(violation("JITTER_EXCEEDS_BACKOFF", "$.resiliencePolicies." + entry.getKey() + ".retry.jitterMillis",
-                        "jitter must not exceed backoff"));
-            }
         }
-        Iterator<Map.Entry<String, JsonNode>> traffic = root.path("trafficPolicies").fields();
-        while (traffic.hasNext()) {
-            Map.Entry<String, JsonNode> entry = traffic.next();
-            JsonNode bucket = entry.getValue().path("tokenBucket");
-            if (bucket.path("requestedTokens").asLong() > bucket.path("burstCapacity").asLong()) {
-                violations.add(violation("TOKEN_COST_EXCEEDS_BUCKET", "$.trafficPolicies." + entry.getKey() + ".tokenBucket.requestedTokens",
-                        "requested tokens must not exceed burst capacity"));
+        JsonNode trafficPolicies = root.get("trafficPolicies");
+        if (trafficPolicies != null && trafficPolicies.isObject()) {
+            Iterator<Map.Entry<String, JsonNode>> traffic = trafficPolicies.fields();
+            while (traffic.hasNext()) {
+                Map.Entry<String, JsonNode> entry = traffic.next();
+                if (!entry.getValue().isObject()) {
+                    continue;
+                }
+                JsonNode bucket = entry.getValue().get("tokenBucket");
+                if (bucket != null && bucket.isObject()
+                        && bucket.path("requestedTokens").asLong() > bucket.path("burstCapacity").asLong()) {
+                    violations.add(violation("TOKEN_COST_EXCEEDS_BUCKET", "$.trafficPolicies." + entry.getKey() + ".tokenBucket.requestedTokens",
+                            "requested tokens must not exceed burst capacity"));
+                }
             }
         }
     }
 
     /** 校验灰度关闭时比例必须归零，避免控制面状态与实际流量不一致。 */
     private static void collectCanarySemantics(JsonNode root, List<PolicyViolation> violations) {
-        Iterator<Map.Entry<String, JsonNode>> entries = root.path("canaryPolicies").fields();
+        JsonNode canaryPolicies = root.get("canaryPolicies");
+        if (canaryPolicies == null || !canaryPolicies.isObject()) {
+            return;
+        }
+        Iterator<Map.Entry<String, JsonNode>> entries = canaryPolicies.fields();
         while (entries.hasNext()) {
             Map.Entry<String, JsonNode> entry = entries.next();
             JsonNode policy = entry.getValue();
-            if (!policy.path("enabled").asBoolean(false) && policy.path("percentageBasisPoints").asInt() != 0) {
+            if (policy.isObject() && !policy.path("enabled").asBoolean(false)
+                    && policy.path("percentageBasisPoints").asInt() != 0) {
                 violations.add(violation("DISABLED_CANARY_HAS_PERCENTAGE", "$.canaryPolicies." + entry.getKey() + ".percentageBasisPoints",
                         "disabled canary policy must have zero percentage"));
             }

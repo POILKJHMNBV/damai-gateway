@@ -38,3 +38,13 @@ specs/001-production-grade-gateway/
 
 后续会话一次只授权一个切片：T022–T024、T025、T026–T027、T028–T029、
 T030–T032。每片完成并通过 `mvn -B -ntp clean verify` 后停止，不自动进入下一片。
+
+## Current route-policy validation status
+
+截至 2026-08-29，T022、T023、T024 均已完成。本次仅重新打开并完成 T023 的最窄稳健性修复：
+严格 JSON parser 固定拒绝重复键、comments、single quotes、unquoted fields、非标准数值和
+trailing JSON token；语义收集对错误根值、容器和元素类型只返回稳定排序的 `PolicyViolation`，
+并保持 raw JSON 不进入结果。ObjectMapper 测试注入构造器保持包内可见，不能成为外部安全配置 API。
+
+T025 及后续任务仍未实施；不得在本次证据基础上开始激活、水位、幂等、Nacos、持久化或
+RouteDefinition 工作。
