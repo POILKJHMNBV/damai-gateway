@@ -19,7 +19,7 @@ specs/001-production-grade-gateway/
 - 策略契约必须保持：严格 SemVer 2.0.0 precedence（仅 build metadata 不同属于同一准入版本）、原始小写 64 位 SHA-256、JCS checksum 排除顶层 checksum；外部 PUBLISH raw JSON 必须经完整校验后签发 `ValidatedRoutePolicyDocument`，内部 `ActivateRoutePolicyCommand` 的 PUBLISH 只能消费该可信产物，不能消费普通 bundle；ROLLBACK 只携带 version/checksum/idempotency key，并从可信历史精确加载原始 JSON 后重新签发可信产物。
 - `RuntimeSnapshotStore` 只能作为纯 Java 异步端口，正常发布必须原子提交有限历史/LKG/最高水位，回滚不得水位下降且不得从 bundle 反序列化原始 JSON；激活幂等存储必须原子绑定精确操作指纹并设置有限 lease/TTL/条目上限，每次 claim/reclaim 生成新 fencing token，complete/release 必须拒绝旧 token。`ValidatedRoutePolicyDocument` 构造器与签发入口保持 package-private。`ReleaseTarget.versionLabel` 可选，traffic/canary map key 必须等于内部 policyId；没有经批准的内部场景时拒绝 CONNECT/TRACE。
 - Draft 2020-12 schema validator 必须显式开启 format assertion；不得把 date-time、URI 等 format 只当注解。
-- `DomainLimits`、领域构造器与 route-policy schema 的资源硬上限必须一致，adapter 不得放宽；审计主体/IP 只能使用版本化 HMAC-SHA-256 伪名值对象；默认 profile 必须保持 local，real-infra 只能显式激活。
+- `DomainLimits`、领域构造器与 route-policy schema 的资源硬上限必须一致，adapter 不得放宽；审计主体/IP 只能使用版本化 HMAC-SHA-256 伪名值对象；按仓库所有者决定，默认 profile 保持 real-infra 供工作站真实组件开发，普通构建测试必须显式使用 local/test，生产必须显式使用 prod 且不得继承开发值。
 - 对明确指定的多个 task，遵守 tasks.md 的依赖和顺序。
 - `[RELEASE]` task 不属于常规开发默认范围，只有用户明确要求发布准入时才执行；`[DEV-GATE]` 不得因发布任务延期而跳过。
 - 每完成一项，在 tasks.md 中将对应复选框改为 [x]。

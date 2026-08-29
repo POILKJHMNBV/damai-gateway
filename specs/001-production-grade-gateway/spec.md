@@ -267,5 +267,5 @@
 - 默认包名使用 `com.damai.gateway`；若现有项目 groupId 不同，Codex应在首个任务中统一替换。
 - 生产默认运行在 Linux 容器/Kubernetes；本地开发支持 Windows。
 - Nacos、Redis、Kafka、OAuth issuer、凭证服务和密钥管理系统由外部提供。
-- 仓库所有者授权 `application-real-infra.yml` 保存本地虚拟机的 Nacos、Redis、Kafka 地址和开发凭据，供 Codex 直接验证；这些值不是生产配置，不得复制到 `application-prod.yml`、镜像或部署清单。FR-022 的硬编码禁令继续适用于渠道密钥、身份密钥和全部生产凭据。
+- 仓库所有者授权 `application-real-infra.yml` 保存本地虚拟机的 Nacos、Redis、Kafka 地址和开发凭据，并要求 `application.yml` 默认激活 `real-infra` 以便工作站开发；普通构建测试必须显式使用 `local`/`test` 并保持外部基础设施无关。这些值不是生产配置，不得复制到 `application-prod.yml`、镜像或部署清单。FR-022 的硬编码禁令继续适用于渠道密钥、身份密钥和全部生产凭据。
 - 完整 WAF、L3/L4 DDoS 和 TLS 边缘卸载由基础设施层负责；网关仍支持直接 TLS 与内部 mTLS 配置。

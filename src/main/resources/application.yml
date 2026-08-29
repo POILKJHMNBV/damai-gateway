@@ -5,6 +5,7 @@ spring:
   application:
     name: damai-gateway
   profiles:
+    # 仓库所有者指定本地开发默认连接真实组件；普通构建测试必须显式选择 local/test。
     default: real-infra
   cloud:
     gateway:

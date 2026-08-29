@@ -250,3 +250,29 @@ This section supersedes the earlier incomplete audit for the current working tre
   **395/544 (72.61%)**，安全功能的 95% 分支门禁仍按后续相应 slice 增量执行。
 - `git diff --check` 无 whitespace error（仅 Windows checkout 的 LF→CRLF 提示）；
   `route-policy.schema.json` 可成功解析。工作树原有未提交/未跟踪改动均保留。
+
+## 2026-08-29 — T007/T021 workstation real-infrastructure default reopened
+
+本次按仓库所有者明确决定重新打开且仅处理 T007、T021，不实施 T022 或后续任务，
+不运行 `$speckit-converge`，不 commit、不 push：
+
+- `application.yml` 默认 profile 固定为 `real-infra`，使无显式 profile 的工作站启动直接
+  使用仓库所有者授权的本地虚拟机 Nacos、Redis、Kafka 开发配置。
+- `application-local.yml`、`application-test.yml`、`application-prod.yml` 继续使用各自
+  `on-profile` 边界；生产 profile 不继承 `application-real-infra.yml` 的开发地址或凭据。
+- 普通 Maven 验证仍必须与外部组件无关。`GatewayApplicationContextTest` 继续显式使用
+  `local`，`ProfileSafetyContractTest` 同时固定 real-infra 默认值、四个 profile 的激活名
+  和普通上下文测试的 local 隔离约束。
+- `spec.md`、`clarify.md`、`plan.md`、`tasks.md`、`implementation-handoff.md`、
+  `quickstart.md`、`analyze.md` 与项目 `AGENTS.md` 已同步新的环境决定；历史记录未改写。
+
+### Validation evidence
+
+- `mvn -B -ntp clean verify`: **PASS** on 2026-08-29；44 个测试，0 failure/error/skipped。
+- JaCoCo production aggregate: line **767/864 (88.77%)**，通过 85% 行覆盖率门禁；branch
+  **395/544 (72.61%)**。本次未修改安全业务分支，95% 安全分支门禁仍由后续相应 slice
+  增量执行。
+- Spotless 2.43.0：129 个文件已 clean，0 个文件需要修改。
+- SpotBugs 4.8.6.6：0 bug、0 error、0 warning。
+- 未运行 `mvn -B -ntp verify -Preal-infra`，因此本次不新增真实组件连通性声明。
+- T007、T021 保持完成；T022 及后续任务保持未勾选。原有暂存日志文件未修改。

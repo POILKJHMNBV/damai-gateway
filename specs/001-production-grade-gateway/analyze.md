@@ -70,7 +70,8 @@
   已进入 schema contract，URI query/user-info/fragment 由领域语义拒绝。
 - 审计 subject/IP 只能使用带 keyVersion 的 HMAC-SHA-256 `PseudonymousIdentifier`，
   任意 String 和明文不能进入事件字段，诊断文本不输出摘要。
-- 默认 profile 为 `local`，`real-infra` 只能显式激活；管理 operation 的 10 分钟 lease、
+- 按仓库所有者决定，默认 profile 为 `real-infra` 供工作站真实组件开发，普通构建测试显式
+  使用 `local`/`test` 并保持外部基础设施无关；管理 operation 的 10 分钟 lease、
   24 小时 TTL、10,000 容量、过期 404、重启恢复/对账语义已进入 spec/contract/tasks。
 - **Status: PASS**
 
@@ -187,10 +188,11 @@ Before writing production code, Codex must verify:
 - [x] `.specify/feature.json` pins the active feature directory and the project constitution is populated.
 - [x] Non-critical cache/docs, platform, scan, long performance and full fault exercises are marked `[RELEASE]`.
 - [x] No requirement asks Codex to preserve known insecure behavior.
-- [x] `mvn -B -ntp clean verify` passed with 44 tests, JaCoCo 88.77% line coverage,
+- [x] `mvn -B -ntp clean verify` passed on 2026-08-29 with 44 tests, JaCoCo 88.77% line coverage,
   Spotless clean and SpotBugs 0 findings.
 - [x] Phase 2 admission regressions cover package-private trusted issuance, fencing ownership,
-  hard limits/URI, HMAC pseudonyms and explicit-only real-infra profile.
+  hard limits/URI, HMAC pseudonyms, the real-infra workstation default and explicit local/test
+  isolation for ordinary verification.
 
 ## 8. Final recommendation
 

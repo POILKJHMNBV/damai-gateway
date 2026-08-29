@@ -165,7 +165,8 @@ version+checksum 精确加载保留原貌的历史 JSON、以单一原子操作�
 状态。每次 claim/reclaim 返回新的 fencing token，complete/release 必须同时匹配键、
 指纹和 token，租约过期的旧 owner 不得覆盖新 owner。`ValidatedRoutePolicyDocument`
 的构造器和签发方法均保持包内可见。审计主体/IP 只使用版本化 HMAC-SHA-256 伪名
-值对象；`application.yml` 默认 local，real-infra 只允许显式激活。统一资源硬上限以
+值对象；`application.yml` 按仓库所有者要求默认 real-infra，普通构建测试显式使用
+local/test 并保持外部基础设施无关，生产显式使用 prod。统一资源硬上限以
 spec 表、`DomainLimits` 和 schema 三方对齐。本阶段不实现任何 adapter。
 
 ### 6.2 Phase 3 implementation slices

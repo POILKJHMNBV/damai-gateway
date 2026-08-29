@@ -11,7 +11,7 @@
 - [x] T004 [P] 配置并验证 Surefire/Failsafe、JaCoCo、ArchUnit 与 Spotless/SpotBugs 所需的构建质量层；CycloneDX 仅在独立 `sbom` Profile 中运行。依赖漏洞扫描不纳入本阶段，记录为生产准入阶段暂缓事项，不配置 OWASP、Snyk、Trivy 或其他扫描插件。
 - [x] T005 [P] 配置并验证与固定 Boot 3.3.0/Java 17 基线兼容的 Spotless 和 SpotBugs，禁止一次性格式化无关文件。
 - [x] T006 创建 `src/main/java/com/damai/gateway/bootstrap/GatewayApplication.java` 和最小 `application.yml`。
-- [x] T007 [Phase 2 admission remediation reopened] 创建 `application-local.yml`、`application-test.yml`、`application-prod.yml`；`application.yml` 默认 `local`，`real-infra` 只能显式激活；生产秘密只允许环境/secret reference，仓库所有者授权 `application-real-infra.yml` 保存本地虚拟机地址和开发凭据。`ProfileSafetyContractTest` 固化默认 profile 安全边界。
+- [x] T007 [2026-08-29 user decision reopened] 创建 `application-local.yml`、`application-test.yml`、`application-prod.yml`；仓库所有者要求 `application.yml` 默认 `real-infra` 以便工作站真实组件开发，普通构建测试显式使用 `local`/`test`，生产显式使用 `prod` 且生产秘密只允许环境/secret reference。仓库所有者授权 `application-real-infra.yml` 保存本地虚拟机地址和开发凭据；`ProfileSafetyContractTest` 固化默认 profile 与构建隔离边界。
 - [x] T008 创建 `docs/architecture/architecture.md`，同步 plan 中包边界、Filter 顺序和信任边界图。
 - [x] T009 创建项目级 `AGENTS.md` 或补充现有文件，写入非阻塞、安全、测试和变更边界规则。
 - [x] T010 建立最小 CI 基础流水线，仅运行 `mvn -B -ntp clean verify`；不运行 `real-infra`、SBOM、依赖漏洞扫描、Docker、镜像或 Kubernetes 工作流。
@@ -28,7 +28,7 @@
 - [x] T018 [Phase 2 admission remediation reopened] 收口 application.port.in 契约：外部 raw JSON 完整校验后签发 `ValidatedRoutePolicyDocument`；签发入口不得为 public/protected，PUBLISH 只能携带该可信产物；ROLLBACK 按精确原始快照重验证。校验/激活结果保持既定元数据不变量；不创建空实现。
 - [x] T019 [P] 创建 ArchUnit 测试，禁止 domain/application 依赖 WebFlux、Gateway、Redis、Kafka、Nacos、WebClient 和 infrastructure。实现证据：`ArchitectureRulesTest` 保留 domain 仅依赖 Java/domain 与 domain 不依赖外层的既有断言，新增 application 禁止 WebFlux/Gateway/Redis/Kafka/Nacos/WebClient、interfaces、infrastructure，interfaces 禁止 application.port.out，application.service 仅允许 application.port.in/out、domain 和 Java 且允许空包，infrastructure 禁止 application.service/interfaces 的分层断言。
 - [x] T020 [P] 创建 ArchUnit/静态规则，禁止生产代码使用 `RestTemplate`、OpenFeign、`Future.get`、`Thread.sleep`、同步 RedisTemplate 和普通请求 ThreadLocal。实现证据：`ArchitectureRulesTest` 覆盖 RestTemplate/OpenFeign/Jedis/同步 RedisTemplate、JDBC/JPA/MyBatis/Dubbo 依赖，Future.get/join（含 toFuture().get）、Thread.sleep/join、Reactor block/blockOptional、Semaphore acquire/acquireUninterruptibly，以及 ThreadLocal/InheritableThreadLocal；生产类使用 test-excluded importer 检查，既有断言未删除或放宽。
-- [x] T021 [Phase 2 admission remediation reopened] 为 T007、T011、T015–T018 收口并更新契约测试：补充签发入口非公开、普通 bundle 不可绕过、旧 fencing token 不可 complete/release、默认 profile 不连接 real-infra 等证明，并覆盖统一硬上限、URI format/语义、HMAC 伪名与脱敏、激活/快照/SecretMaterial 及架构边界。验证命令为 `mvn -B -ntp clean verify`；本任务不实施 T022+。
+- [x] T021 [2026-08-29 user decision reopened] 为 T007、T011、T015–T018 收口并更新契约测试：补充签发入口非公开、普通 bundle 不可绕过、旧 fencing token 不可 complete/release、默认 profile 为 real-infra 且普通 verify 上下文显式 local/test 等证明，并覆盖统一硬上限、URI format/语义、HMAC 伪名与脱敏、激活/快照/SecretMaterial 及架构边界。验证命令为 `mvn -B -ntp clean verify`；本任务不实施 T022+。
 
 ## Phase 3 — Route policy bundle, Nacos and atomic runtime snapshot [US1]
 

@@ -99,6 +99,7 @@ Use Reactor cancellation/finalization semantics for resource release. Any CPU-he
 ### Workstation real infrastructure
 
 - The tracked `application-real-infra.yml` contains the repository owner's local-VM Nacos, Redis and Kafka defaults so Codex can start and test without recreating environment variables.
+- The repository owner requires `application.yml` to default to `real-infra` for workstation development. Ordinary build tests MUST explicitly select `local` or `test` and remain independent of external infrastructure.
 - Treat those defaults as development-only. Environment variables may override them; production profiles and deployment assets must use Secret references.
 - `mvn -B -ntp clean verify` must remain independent of external infrastructure.
 - Run `mvn -B -ntp verify -Preal-infra` only when real-component validation is in scope; report each component's result separately.
