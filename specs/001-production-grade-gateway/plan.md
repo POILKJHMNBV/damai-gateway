@@ -79,7 +79,8 @@ src/main/java/com/damai/gateway/
 │   │   │   ├── release/
 │   │   │   └── audit/
 │   │   └── out/
-│   └── service/        # 具体应用服务实现预留包
+│   └── service/        # 具体应用服务与包内可信协作类型
+│       └── routing/    # 策略校验/激活实现、内部可信文档与内部命令
 ├── interfaces/
 │   ├── filter/
 │   ├── handler/
@@ -138,7 +139,7 @@ Filter 顺序必须用常量和架构测试固定：
 - 使用 `RoutePolicyBundle` 作为控制面输入，不直接把任意 Nacos 文本映射为在线 RouteDefinition。
 - 校验分为：JSON Schema、字段、引用、路由冲突、危险 URI、协议冲突、安全默认、重试安全和性能限制。
 - 外部 JSON contract 与领域模型一一对应：JSON 的 `*Millis` 映射为领域 `Duration`；`LegacyCompatibility` 只承载 `legacyErrorEnvelope`、`legacyIdentityHeaders`、`forceHttp200Errors`，加密只从 `SecurityPolicy` 的 request/response 两个方向读取。
-- 校验入站端口接收有界原始 JSON 候选，完整执行 schema、语义和 JCS/checksum 校验并按 path/code/message 收集全部违规；无违规时只由校验边界签发 `ValidatedRoutePolicyDocument`，PUBLISH 命令只能携带该产物，不能携带普通 `RoutePolicyBundle`。
+- 公开校验入站端口接收有界原始 JSON 候选并只返回安全 `ValidationResult`；外部发布入站端口同样接收 raw JSON 与幂等键。`application.service.routing` 内部完整执行 schema、语义和 JCS/checksum 校验并按 path/code/message 收集全部违规；无违规时才在同包签发 package-private `ValidatedRoutePolicyDocument` 并创建 package-private 激活命令。公开端口不得暴露或接受可信文档、普通 `RoutePolicyBundle` 或内部激活命令。
 - checksum 使用去除顶层 checksum 后的 RFC 8785/JCS UTF-8 canonical JSON；不物化 schema 默认值，数组顺序保留，摘要为小写 SHA-256。
 - 版本使用 SemVer 2.0.0 precedence；正常发布必须高于历史最高 precedence，precedence 相等（含仅 build metadata 不同）时只有同 checksum 才幂等；回滚必须显式指定匹配的 last-known-good 快照且不降低历史版本水位。
 - 校验成功后构造不可变 `GatewayRuntimeSnapshot`，使用 `AtomicReference` 原子切换。

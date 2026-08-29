@@ -46,7 +46,7 @@ $speckit-implement
 
 ### Phase 2 remediation contract
 
-Phase 2 remediation 已完成。外部 raw JSON 完整通过 schema/语义/JCS/checksum 后才签发 `ValidatedRoutePolicyDocument`；其构造器与签发入口保持 package-private，内部 PUBLISH 只能消费该可信产物。持久化快照保留精确原始 JSON，发布原子提交有限历史/LKG/最高水位，回滚重校验且不降低水位。激活幂等 claim/reclaim 必须生成新 fencing token，complete/release 同时比较键、指纹和 token。`DomainLimits`、领域构造器与 schema 使用相同硬上限；审计主体/IP 使用版本化 HMAC-SHA-256 伪名。仓库开发默认 profile 为 real-infra；普通构建测试显式使用 local/test，生产显式使用 prod 且不得继承开发值。后续实现从 T022 开始。
+T022–T024 校验切片已完成。公开 `RoutePolicyValidationUseCase` 只返回安全结果；完整 schema/语义/JCS/checksum 管线位于 `application.service.routing`，可信文档及内部激活命令保持 package-private。外部 PUBLISH 契约只接收有界 raw JSON 和幂等键，ROLLBACK 只接收精确 version/checksum 和幂等键。持久化、激活、水位、幂等执行和 Nacos 仍从 T025 起分片实现。`DomainLimits`、领域构造器与 schema 使用相同硬上限；审计主体/IP 使用版本化 HMAC-SHA-256 伪名。仓库开发默认 profile 为 real-infra；普通构建测试显式使用 local/test，生产显式使用 prod 且不得继承开发值。
 
 Bundle checksum 计算使用去掉顶层 checksum 的 RFC 8785/JCS UTF-8 canonical JSON（不注入 schema 默认值、保留数组顺序）并输出小写 SHA-256；输入本身必须已经是小写 64 位十六进制。版本使用严格 SemVer 2.0.0 precedence，仅 build metadata 不同仍属于同一准入版本；回滚命令不得携带 candidate/bundle，必须显式指定 checksum 匹配的可信历史快照，且不降低历史版本水位。T022 的 Draft 2020-12 校验器必须显式开启 format assertion。
 

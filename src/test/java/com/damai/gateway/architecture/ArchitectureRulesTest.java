@@ -101,7 +101,7 @@ class ArchitectureRulesTest {
 
     @Test
     void applicationServicesMayDependOnPortsAndDomainAndMayRemainEmpty() {
-        // service 是实现预留包；它允许依赖两侧端口和领域模型，空包不需要虚假实现来满足规则。
+        // 路由校验是应用服务职责；仅放行其确定性 JSON/schema/JCS 库，不扩大到运行时框架。
         ArchRule rule = classes()
                 .that().resideInAPackage("..application.service..")
                 .should().onlyDependOnClassesThat()
@@ -110,10 +110,31 @@ class ArchitectureRulesTest {
                         "com.damai.gateway.application.service..",
                         "com.damai.gateway.application.port.in..",
                         "com.damai.gateway.application.port.out..",
-                        "com.damai.gateway.domain..")
+                        "com.damai.gateway.domain..",
+                        "com.fasterxml.jackson..",
+                        "com.networknt.schema..",
+                        "org.erdtman.jcs..")
                 .allowEmptyShould(true);
 
         rule.check(importer.importPackages(BASE_PACKAGE));
+    }
+
+    @Test
+    void inboundPortsDoNotContainApplicationImplementations() {
+        // 入站端口只能表达可调用契约和值；实现、校验器和规范化器必须留在 application.service。
+        var imported = importer.importPackages(BASE_PACKAGE);
+        noClasses().that().resideInAPackage("..application.port.in..")
+                .should().haveSimpleNameEndingWith("Service")
+                .allowEmptyShould(true)
+                .check(imported);
+        noClasses().that().resideInAPackage("..application.port.in..")
+                .should().haveSimpleNameEndingWith("Validator")
+                .allowEmptyShould(true)
+                .check(imported);
+        noClasses().that().resideInAPackage("..application.port.in..")
+                .should().haveSimpleNameEndingWith("Canonicalizer")
+                .allowEmptyShould(true)
+                .check(imported);
     }
 
     @Test

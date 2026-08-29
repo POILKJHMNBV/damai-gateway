@@ -106,15 +106,15 @@ This section supersedes the earlier incomplete audit for the current working tre
 
 ### T018 inbound use-case boundaries
 
-- 路由部分由 `RoutePolicyValidationUseCase` 和 `RoutePolicyActivationUseCase` 分离校验与激活，并使用 `ValidateRoutePolicyCommand`、`ActivateRoutePolicyCommand`、`ValidationResult`、`PolicyViolation`、`RoutePolicyActivationResult` 和 `IdempotencyKey` 表达输入输出。
-- 访问、流量、灰度、审计分别使用 `AccessEvaluationUseCase`、`TrafficEvaluationUseCase`、`CanarySelectionUseCase`、`AuditRecordingUseCase`；六个入站用例接口全部位于 `application.port.in` 对应业务能力包。
-- 19 个 command/query/result/枚举/用例值对象按业务能力位于 `application.port.in.routing`、`access`、`traffic`、`release`、`audit`；`application.service` 仅保留 `package-info.java`，未引入 ServiceImpl、Manager 或固定值空实现。
+- 路由部分由 validate-only 的 `RoutePolicyValidationUseCase` 与外部 raw 命令边界 `RoutePolicyPublicationUseCase` 分离校验和发布；公开命令不得携带内部可信文档或领域 bundle。
+- 访问、流量、灰度、审计分别使用 `AccessEvaluationUseCase`、`TrafficEvaluationUseCase`、`CanarySelectionUseCase`、`AuditRecordingUseCase`；入站用例接口全部位于 `application.port.in` 对应业务能力包。
+- command/query/result/枚举/用例值对象按业务能力位于 `application.port.in.routing`、`access`、`traffic`、`release`、`audit`；具体校验服务及确定性 schema/JCS 辅助实现位于 `application.service.routing`。
 - T017 当前的 9 个出站端口位于 `application.port.out`，入站 Command、Query、Result 未混入出站端口。
 - 输入输出 record 在构造时拒绝空引用、空文本、无效幂等标识和 `valid`/违规列表不一致的结果；集合使用不可变副本，幂等标识和敏感材料的文本输出脱敏。
 
 ### Test evidence
 
-- `ApplicationContractsTest`：覆盖敏感字节防御复制与脱敏、校验结果一致性、幂等标识边界、查询/命令非空约束、审计命令，以及六个入站用例接口的能力包归属和方法签名。
+- `ApplicationContractsTest`：覆盖敏感字节防御复制与脱敏、校验结果一致性、幂等标识边界、查询/命令非空约束、审计命令，以及入站用例接口的能力包归属和方法签名。
 - `mvn -B -ntp clean verify`：通过；17 个测试无失败/错误，Java 17 `--release` 编译、Spotless、SpotBugs（0 bugs）均通过。
 
 ## 2026-08-27 — T018 inbound package-boundary correction
@@ -122,8 +122,8 @@ This section supersedes the earlier incomplete audit for the current working tre
 本次只收口 T018 的应用层包边界，保留既有 T017/T018 工作；未实施 T019、T020、T021 或 T022。
 
 - 入站契约已从 `application.service` 移至 `application.port.in.routing`、`access`、`traffic`、`release`、`audit`；原有方法签名和契约校验行为保持不变。
-- 六个入站用例接口为 `RoutePolicyValidationUseCase`、`RoutePolicyActivationUseCase`、`AccessEvaluationUseCase`、`TrafficEvaluationUseCase`、`CanarySelectionUseCase`、`AuditRecordingUseCase`，不再使用 `*Service` 命名。
-- `application.service` 仅保留 `package-info.java`；没有创建 ServiceImpl、Manager 或固定值空实现。T017 的八个出站端口继续位于 `application.port.out`。
+- 路由入站接口最终收口为 `RoutePolicyValidationUseCase` 与 `RoutePolicyPublicationUseCase`；其余为 `AccessEvaluationUseCase`、`TrafficEvaluationUseCase`、`CanarySelectionUseCase`、`AuditRecordingUseCase`，不使用 `*Service` 命名公开实现。
+- `application.service.routing` 保存 T022–T024 的实际校验实现和 package-private 可信内部类型；T017 的出站端口继续位于 `application.port.out`。
 - `ApplicationContractsTest` 增加能力包归属和方法签名断言；当前共 5 个应用契约测试。
 - `mvn -B -ntp clean verify`：通过；18 个测试无失败/错误，Java 17 `--release` 编译、Spotless、SpotBugs（0 bugs）均通过。
 
@@ -185,7 +185,7 @@ This section supersedes the earlier incomplete audit for the current working tre
 - `route-policy.schema.json`、`RoutePolicyBundle` 和 `LegacyCompatibility` 对齐字段；`LegacyCompatibility` 仅有 `legacyErrorEnvelope`、`legacyIdentityHeaders`、`forceHttp200Errors`。加密唯一来自 `SecurityPolicy.requestEncryptionMode` 和 `responseEncryptionMode`，删除 `legacyEncryption` 来源。
 - `ProtocolPolicy.responseCacheEnabled` 与 JSON 同名；schema 的嵌套结构、`defaults`、韧性/流量/灰度字段与领域模型保持一致。JSON 的 `*Millis` 在适配器边界转换为领域 `Duration`。
 - `RoutePolicyCandidate` 在应用入站边界承载有界原始 JSON；`ValidationResult` 允许版本/checksum 尚不可读，并按 path/code/message 稳定排序而不丢弃违规项。T022 仍负责后续实际 schema validator。
-- `RoutePolicySource` 同步改为只返回原始 JSON 文本，由应用入站边界包装为 `RoutePolicyCandidate`；校验用例完成全量校验后签发 `ValidatedRoutePolicyDocument`，激活命令只消费该可信产物。`RuntimeSnapshotStore` 保存精确原始 JSON，正常发布原子提交有限历史/LKG/最高水位，回滚不降低水位，因此配置来源和进程内调用方都不能绕过校验直接进入运行时。
+- `RoutePolicySource` 同步改为只返回原始 JSON 文本，由应用入站边界包装为 `RoutePolicyCandidate`；公开校验用例只返回安全结果，未来发布服务复用完整校验后在 `application.service.routing` 内部签发可信文档。`RuntimeSnapshotStore` 保存精确原始 JSON，正常发布原子提交有限历史/LKG/最高水位，回滚不降低水位，因此配置来源和进程内调用方都不能绕过校验直接进入运行时。
 - `SecretMaterial` 实现 `AutoCloseable`，`destroy()`/`close()` 幂等清零，销毁后 `copy()` 拒绝读取；测试覆盖防御复制、生命周期和重复销毁。
 - specs 全部明确 checksum canonicalization、SemVer 2.0.0 precedence、正常发布的历史最高版本门槛和显式 last-known-good 回滚语义。
 
@@ -200,7 +200,7 @@ This section supersedes the earlier incomplete audit for the current working tre
 
 - 删除未获隐私评审的匿名流量指纹，成功/降级放行决定禁止携带 `retryAfter`。
 - 审计和访问属性由键名猜测脱敏改为各自显式安全键 allowlist。
-- 外部 PUBLISH 使用有界 raw JSON，校验用例签发可信文档后才允许激活；激活拒绝结果允许 version/checksum 不可读，成功、回滚和幂等未变化必须返回完整元数据。
+- 外部 PUBLISH 使用有界 raw JSON；未来发布服务内部复用完整校验并签发可信文档后才允许激活。激活拒绝结果允许 version/checksum 不可读，成功、回滚和幂等未变化必须返回完整元数据。
 - 快照端口保存精确原始 JSON，正常发布原子提交有限历史/LKG/最高水位，回滚不降低水位；新增带有限租约、TTL 和条目上限的激活幂等端口。
 - JaCoCo 从仅生成报告改为在普通 `verify` 强制生产代码行覆盖率不低于 85%；安全关键分支 95% 保留为相关安全 slice 和最终发布门禁。
 - specs 与管理 API 契约同步 raw 激活、SemVer build metadata 等价 precedence、异步 operation status、Problem Details violation path 和 Draft 2020-12 format assertion 要求。
@@ -212,11 +212,11 @@ This section supersedes the earlier incomplete audit for the current working tre
 本次只重新打开并收口用户指定的 T016、T017、T018、T021；T022 及后续任务没有实施，
 没有创建任何基础设施 adapter、提交、push 或运行 `$speckit-converge`。
 
-- 新增 `ValidatedRoutePolicyDocument`，由校验边界签发并绑定有界原始 JSON、不可变
+- 新增 package-private `ValidatedRoutePolicyDocument`，由 `application.service.routing` 内部校验边界签发并绑定有界原始 JSON、不可变
   `RoutePolicyBundle`、独立已验证 version/checksum；`ActivateRoutePolicyCommand` 的
   PUBLISH 只能接收该类型，普通 bundle 不能直接进入激活。
-- `RoutePolicyValidationUseCase` 增加完整校验后签发可信文档的契约；公开
-  `ValidationResult` 仍只暴露安全摘要和排序后的违规项。`RuntimeSnapshotStore` 继续
+- `RoutePolicyValidationUseCase` 最终收口为 validate-only 契约；公开 `ValidationResult`
+  只暴露安全摘要和排序后的违规项。可信文档由未来发布服务在同一 service 包内部签发。`RuntimeSnapshotStore` 继续
   只读写原始文档，不允许从 bundle 反向序列化，回滚必须重新校验并重新签发。
 - `PolicyActivationIdempotencyStore` 使用纯 Java 异步端口和有限策略表达并发单 owner、
   同载荷重放、异载荷冲突、完成 TTL、租约、容量、重启恢复和无副作用失败释放；新增
@@ -276,3 +276,56 @@ This section supersedes the earlier incomplete audit for the current working tre
 - SpotBugs 4.8.6.6：0 bug、0 error、0 warning。
 - 未运行 `mvn -B -ntp verify -Preal-infra`，因此本次不新增真实组件连通性声明。
 - T007、T021 保持完成；T022 及后续任务保持未勾选。原有暂存日志文件未修改。
+## 2026-08-29 — T022–T024 route-policy validation slice
+
+本次严格按 T022 → T023 → T024 实施并停止，未进入 T025 或任何激活、版本水位、
+幂等、Nacos、持久化、RouteDefinition 工作：
+
+- T022：将唯一 `route-policy.schema.json` contract 纳入 runtime resources；使用
+  networknt Draft 2020-12 validator，关闭 fail-fast 和 schema default 注入，并由
+  `Draft202012SchemaValidator` 显式执行 date-time/URI format assertion。schema-only
+  测试证明 map key 语义错误不会在该阶段构造 domain。
+- T023：`RoutePolicyValidationService` 对有界 raw JSON 拒绝重复键，汇总 schema 与
+  可安全判定的 JsonNode 语义违规；覆盖毫秒到 `Duration` 映射、routeId/引用、policy
+  key、URI、跨路由 path+method 冲突、Discovery Locator、CONNECT/TRACE、streaming /
+  crypto / cache 与重试/限流组合。只有零违规时才构造 `RoutePolicyBundle` 并通过包内
+  签发入口创建 `ValidatedRoutePolicyDocument`；所有违规由 `ValidationResult` 按
+  path/code/message 排序。
+- T024：`JcsCanonicalizer` 使用 RFC 8785/ECMAScript NumberToJSON 实现，排除且只排除
+  顶层 checksum，保持数组顺序，不注入 default，以 UTF-8 计算小写 SHA-256，并严格/
+  常量时间比较声明摘要。测试覆盖 RFC canonical 金样、binary64 最小正数、固定摘要、
+  嵌套 checksum、数组重排、大小写与内容篡改。
+- 最终 `mvn -B -ntp clean verify`：**PASS**；57 tests 无失败、错误或跳过，JaCoCo
+  覆盖率门禁、Spotless 和 SpotBugs 全部通过。首次门禁仅发现 6 个既有/新增 Java 文件
+  的换行或末尾空行差异，使用仓库 Spotless 做纯机械格式化后从 clean 重新验证通过。
+- 固定 Java/Spring/Maven 基线未修改；未 commit、未 push，未运行 real-infra 验证或
+  `$speckit-converge`。现有暂存区未执行 add/reset/restore，日志文件未修改。
+
+## 2026-08-29 — T022–T024 application boundary correction
+
+本次按用户确认的改进方案修正 T022–T024 的应用层归属，不实施 T025：
+
+- `RoutePolicyValidationUseCase` 收口为 validate-only 公开端口，只返回不含 raw JSON、
+  domain bundle 或可信产物的 `ValidationResult`。
+- 新的 `RoutePolicyPublicationUseCase` 仅定义后续发布契约：PUBLISH 接收
+  `PublishRoutePolicyCommand(RoutePolicyCandidate, IdempotencyKey)`，ROLLBACK 接收
+  `RollbackRoutePolicyCommand(version, checksum, IdempotencyKey)`；没有新增激活实现。
+- `RoutePolicyValidationService`、`Draft202012SchemaValidator`、`JcsCanonicalizer` 移至
+  `application.service.routing`。schema/JCS 辅助类、`ValidatedRoutePolicyDocument`、
+  `ActivateRoutePolicyCommand`、激活模式和内部校验异常均不公开；可信文档的构造器与
+  签发入口保持 package-private。
+- ArchUnit 只为 application service 精确放行 Jackson、networknt schema 与 JCS；原有
+  WebFlux/Gateway/Redis/Kafka/Nacos/infrastructure 禁止依赖不变，并新增 port 包不得放置
+  `*Service`、`*Validator`、`*Canonicalizer` 实现的规则。
+- T022–T024 测试迁移到与实现一致的 `application.service.routing` 测试包；继续覆盖
+  schema-only 不构造领域、完整语义违规稳定排序、canonical 金样和 checksum 篡改，另
+  固化可信类/构造器/签发入口不可公开及发布/回滚命令载荷边界。
+
+### Validation evidence
+
+- 窄测试：36 tests，0 failure/error/skipped。
+- `mvn -B -ntp clean verify`: **PASS** on 2026-08-29；58 tests，0 failure/error/skipped。
+- JaCoCo 85% 生产行覆盖率门禁通过；Spotless 检查 139 个文件全部 clean；SpotBugs
+  0 bug、0 error、0 warning。
+- 固定 Java/Spring/Maven 基线未修改；T025 仍未勾选且未实现。未 commit、未 push，
+  未执行任何 Git 暂存区变更命令，原有暂存日志文件未修改。

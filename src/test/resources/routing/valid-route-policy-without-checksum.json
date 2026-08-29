@@ -1,0 +1,109 @@
+{
+  "version": "1.2.3",
+  "issuedAt": "2026-08-29T08:00:00Z",
+  "routes": [
+    {
+      "routeId": "orders-api",
+      "uri": "lb://order-service",
+      "order": 10,
+      "paths": ["/damai/orders/**"],
+      "methods": ["GET", "POST"],
+      "stripPrefix": 2,
+      "securityPolicyRef": "secured",
+      "trafficPolicyRef": "orders-limit",
+      "resiliencePolicyRef": "orders-resilience",
+      "canaryPolicyRef": "orders-canary",
+      "protocolPolicy": {
+        "streaming": false,
+        "websocket": false,
+        "maxRequestBytes": 1048576,
+        "maxResponseTransformBytes": 1048576,
+        "allowedRequestContentTypes": ["application/json"],
+        "responseTransformContentTypes": ["application/json"],
+        "responseCacheEnabled": false,
+        "requestBodyRequired": false
+      },
+      "legacyCompatibility": {
+        "legacyErrorEnvelope": false,
+        "legacyIdentityHeaders": false,
+        "forceHttp200Errors": false
+      },
+      "enabled": true
+    }
+  ],
+  "securityPolicies": {
+    "secured": {
+      "authenticationMode": "JWT",
+      "requiredScopes": ["orders.read"],
+      "requiredRoles": [],
+      "allowedChannels": ["web"],
+      "signatureMode": "NONE",
+      "replayProtection": false,
+      "requestEncryptionMode": "NONE",
+      "responseEncryptionMode": "NONE",
+      "internalRoute": false,
+      "failureMode": "DENY"
+    }
+  },
+  "trafficPolicies": {
+    "orders-limit": {
+      "policyId": "orders-limit",
+      "dimensions": ["ROUTE", "CHANNEL"],
+      "tokenBucket": {
+        "replenishRate": 100,
+        "burstCapacity": 200,
+        "requestedTokens": 1
+      },
+      "quotas": [{"windowMillis": 60000, "maximumRequests": 1000}],
+      "missingKeyAction": "DENY",
+      "backendFailureMode": "FAIL_CLOSED",
+      "localConcurrency": {"maxConcurrent": 100, "maxWaitMillis": 50, "maxQueue": 100},
+      "denyStatus": 429
+    }
+  },
+  "resiliencePolicies": {
+    "orders-resilience": {
+      "connectTimeoutMillis": 2000,
+      "responseTimeoutMillis": 10000,
+      "circuitBreaker": {
+        "slidingWindow": 100,
+        "failureThresholdBasisPoints": 5000,
+        "slowCallThresholdMillis": 5000,
+        "openDurationMillis": 30000
+      },
+      "retry": {
+        "maxAttempts": 2,
+        "methods": ["GET"],
+        "statuses": [502, 503],
+        "exceptions": ["CONNECT_TIMEOUT"],
+        "backoffMillis": 200,
+        "jitterMillis": 100,
+        "totalBudgetMillis": 5000,
+        "allowNonIdempotent": false,
+        "requireIdempotencyKey": false
+      },
+      "fallback": "PROBLEM_DETAIL"
+    }
+  },
+  "canaryPolicies": {
+    "orders-canary": {
+      "policyId": "orders-canary",
+      "enabled": true,
+      "percentageBasisPoints": 500,
+      "whitelistSubjects": [],
+      "whitelistDevices": [],
+      "whitelistChannels": ["qa"],
+      "hashKeyPriority": ["SUBJECT", "DEVICE"],
+      "stableSaltVersion": "v1",
+      "stableTarget": {"serviceId": "order-service", "metadataSelector": {"track": "stable"}},
+      "canaryTarget": {"serviceId": "order-service", "metadataSelector": {"track": "canary"}, "versionLabel": "canary"},
+      "missingIdentityAction": "STABLE"
+    }
+  },
+  "defaults": {
+    "connectTimeoutMillis": 2000,
+    "responseTimeoutMillis": 10000,
+    "maxRequestBytes": 1048576,
+    "discoveryLocatorEnabled": false
+  }
+}

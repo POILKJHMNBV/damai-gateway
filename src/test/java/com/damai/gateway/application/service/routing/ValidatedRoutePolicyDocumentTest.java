@@ -1,5 +1,7 @@
-package com.damai.gateway.application.port.in.routing;
+package com.damai.gateway.application.service.routing;
 
+import com.damai.gateway.application.port.in.routing.IdempotencyKey;
+import com.damai.gateway.application.port.in.routing.RoutePolicyCandidate;
 import com.damai.gateway.domain.routing.GatewayDefaults;
 import com.damai.gateway.domain.routing.RoutePolicyBundle;
 
@@ -50,7 +52,12 @@ class ValidatedRoutePolicyDocumentTest {
         java.lang.reflect.Method issuer = ValidatedRoutePolicyDocument.class.getDeclaredMethod(
                 "issueFromValidator", RoutePolicyCandidate.class, RoutePolicyBundle.class, String.class, String.class);
 
+        assertFalse(Modifier.isPublic(ValidatedRoutePolicyDocument.class.getModifiers()));
         assertFalse(Modifier.isPublic(issuer.getModifiers()));
         assertFalse(Modifier.isProtected(issuer.getModifiers()));
+        for (java.lang.reflect.Constructor<?> constructor : ValidatedRoutePolicyDocument.class.getDeclaredConstructors()) {
+            assertFalse(Modifier.isPublic(constructor.getModifiers()));
+            assertFalse(Modifier.isProtected(constructor.getModifiers()));
+        }
     }
 }

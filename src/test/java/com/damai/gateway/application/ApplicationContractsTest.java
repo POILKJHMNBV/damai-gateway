@@ -9,17 +9,16 @@ import com.damai.gateway.application.port.in.audit.RecordAuditEventCommand;
 import com.damai.gateway.application.port.in.release.CanarySelectionQuery;
 import com.damai.gateway.application.port.in.release.CanarySelectionResult;
 import com.damai.gateway.application.port.in.release.CanarySelectionUseCase;
-import com.damai.gateway.application.port.in.routing.ActivateRoutePolicyCommand;
 import com.damai.gateway.application.port.in.routing.ActivationOutcome;
 import com.damai.gateway.application.port.in.routing.IdempotencyKey;
-import com.damai.gateway.application.port.in.routing.PolicyActivationMode;
 import com.damai.gateway.application.port.in.routing.PolicyViolation;
+import com.damai.gateway.application.port.in.routing.PublishRoutePolicyCommand;
+import com.damai.gateway.application.port.in.routing.RollbackRoutePolicyCommand;
 import com.damai.gateway.application.port.in.routing.RoutePolicyCandidate;
 import com.damai.gateway.application.port.in.routing.RoutePolicyActivationResult;
-import com.damai.gateway.application.port.in.routing.RoutePolicyActivationUseCase;
+import com.damai.gateway.application.port.in.routing.RoutePolicyPublicationUseCase;
 import com.damai.gateway.application.port.in.routing.RoutePolicyValidationUseCase;
 import com.damai.gateway.application.port.in.routing.ValidateRoutePolicyCommand;
-import com.damai.gateway.application.port.in.routing.ValidatedRoutePolicyDocument;
 import com.damai.gateway.application.port.in.routing.ValidationResult;
 import com.damai.gateway.application.port.in.traffic.TrafficEvaluationQuery;
 import com.damai.gateway.application.port.in.traffic.TrafficEvaluationUseCase;
@@ -96,7 +95,7 @@ class ApplicationContractsTest {
     }
 
     @Test
-    void validationResultAndActivationCommandEnforceInvariants() {
+    void validationAndPublicationContractsExposeOnlySafeBoundaryValues() {
         PolicyViolation violation = new PolicyViolation("MISSING_REF", "routes[0]", "reference is missing");
         ValidationResult invalid = new ValidationResult(false, Optional.of("1.0.0"), Optional.of(CHECKSUM), List.of(violation));
         assertEquals(1, invalid.violations().size());
@@ -111,26 +110,29 @@ class ApplicationContractsTest {
         assertThrows(IllegalArgumentException.class, () -> new ValidationResult(true, Optional.of("1.0.0"), Optional.of(CHECKSUM), List.of(violation)));
         assertThrows(IllegalArgumentException.class, () -> new IdempotencyKey("short"));
 
-        assertEquals(ValidatedRoutePolicyDocument.class,
-                ActivateRoutePolicyCommand.class.getRecordComponents()[1].getType());
-        assertThrows(IllegalArgumentException.class,
-                () -> new ActivateRoutePolicyCommand((ValidatedRoutePolicyDocument) null, "idempotency-1"));
-        assertThrows(IllegalArgumentException.class,
-                () -> new ActivateRoutePolicyCommand((ValidatedRoutePolicyDocument) null, (IdempotencyKey) null));
-        ActivateRoutePolicyCommand rollback = ActivateRoutePolicyCommand.rollback("1.0.0", CHECKSUM, "rollback-1");
-        assertEquals(PolicyActivationMode.ROLLBACK, rollback.mode());
+        assertEquals(1, RoutePolicyValidationUseCase.class.getDeclaredMethods().length);
+        assertEquals("validate", RoutePolicyValidationUseCase.class.getDeclaredMethods()[0].getName());
+
+        PublishRoutePolicyCommand publish = new PublishRoutePolicyCommand(
+                new RoutePolicyCandidate("{}"), new IdempotencyKey("publish-1"));
+        assertEquals(RoutePolicyCandidate.class, PublishRoutePolicyCommand.class.getRecordComponents()[0].getType());
+        assertEquals("{}", publish.candidate().json());
+        RollbackRoutePolicyCommand rollback = new RollbackRoutePolicyCommand(
+                "1.0.0", CHECKSUM, new IdempotencyKey("rollback-1"));
         assertEquals("1.0.0", rollback.targetVersion());
         assertEquals(CHECKSUM, rollback.targetChecksum());
-        assertEquals(null, rollback.validatedDocument());
-        assertThrows(IllegalArgumentException.class, () -> ActivateRoutePolicyCommand.rollback(
-                "1.0.0", "A".repeat(64), "rollback-1"));
+        assertTrue(java.util.Arrays.stream(RollbackRoutePolicyCommand.class.getRecordComponents())
+                .noneMatch(component -> component.getType().getName().contains("RoutePolicyCandidate")
+                        || component.getType().getName().contains("RoutePolicyBundle")));
+        assertThrows(IllegalArgumentException.class, () -> new RollbackRoutePolicyCommand(
+                "1.0.0", "A".repeat(64), new IdempotencyKey("rollback-1")));
     }
 
     @Test
     void commandsQueriesAndResultsRejectMissingRequiredValues() {
         assertThrows(IllegalArgumentException.class, () -> new ValidateRoutePolicyCommand((RoutePolicyCandidate) null));
-        assertThrows(IllegalArgumentException.class,
-                () -> new ActivateRoutePolicyCommand((ValidatedRoutePolicyDocument) null, new IdempotencyKey("valid-key")));
+        assertThrows(NullPointerException.class,
+                () -> new PublishRoutePolicyCommand(null, new IdempotencyKey("valid-key")));
         assertThrows(IllegalArgumentException.class, () -> new ValidationResult(
                 true, Optional.empty(), Optional.empty(), List.of()));
 
@@ -243,20 +245,21 @@ class ApplicationContractsTest {
     @Test
     void inboundUseCasesExposeTypedAccessTrafficCanaryAndAuditContracts() {
         // 仅用编译期接口赋值验证契约函数签名，不构造任何生产 Service 或基础设施适配器。
-        RoutePolicyValidationUseCase validation = new RoutePolicyValidationUseCase() {
+        RoutePolicyValidationUseCase validation = command ->
+                new ValidationResult(true, Optional.of("1.0.0"), Optional.of(CHECKSUM), List.of());
+        RoutePolicyPublicationUseCase publication = new RoutePolicyPublicationUseCase() {
             @Override
-            public ValidationResult validate(ValidateRoutePolicyCommand command) {
-                return new ValidationResult(true, Optional.of("1.0.0"), Optional.of(CHECKSUM), List.of());
+            public java.util.concurrent.CompletionStage<RoutePolicyActivationResult> publish(
+                    PublishRoutePolicyCommand command) {
+                return completedActivation();
             }
 
             @Override
-            public ValidatedRoutePolicyDocument validateForActivation(ValidateRoutePolicyCommand command) {
-                throw new UnsupportedOperationException("test double does not issue trusted documents");
+            public java.util.concurrent.CompletionStage<RoutePolicyActivationResult> rollback(
+                    RollbackRoutePolicyCommand command) {
+                return completedActivation();
             }
         };
-        RoutePolicyActivationUseCase activation = command -> CompletableFuture.completedFuture(
-                new RoutePolicyActivationResult(
-                        ActivationOutcome.ACTIVATED, "1.0.0", CHECKSUM, "ACTIVATED", NOW));
         AccessEvaluationUseCase access = query -> CompletableFuture.completedFuture(
                 AccessDecision.allow(200, principal(), Map.of()));
         TrafficEvaluationUseCase traffic = query -> CompletableFuture.completedFuture(
@@ -267,8 +270,8 @@ class ApplicationContractsTest {
                 CompletableFuture.completedFuture(new AuditRecordingResult(true, "ACCEPTED"));
 
         assertTrue(validation.validate(new ValidateRoutePolicyCommand(new RoutePolicyCandidate("{}"))).valid());
-        assertEquals(ActivationOutcome.ACTIVATED, activation.activate(
-                ActivateRoutePolicyCommand.rollback("1.0.0", CHECKSUM, "activation-key")).toCompletableFuture()
+        assertEquals(ActivationOutcome.ACTIVATED, publication.rollback(new RollbackRoutePolicyCommand(
+                "1.0.0", CHECKSUM, new IdempotencyKey("activation-key"))).toCompletableFuture()
                 .getNow(null).outcome());
         assertEquals("ALLOW", access.evaluate(new AccessEvaluationQuery(accessRequest(), publicSecurityPolicy()))
                 .toCompletableFuture().getNow(null).decisionCode());
@@ -278,6 +281,11 @@ class ApplicationContractsTest {
         assertFalse(canary.select(new CanarySelectionQuery(
                 new TrafficIdentity("route", null, null, null, null), canaryPolicy())).canary());
         assertTrue(audit.record(new RecordAuditEventCommand(event())).toCompletableFuture().getNow(null).accepted());
+    }
+
+    private static CompletableFuture<RoutePolicyActivationResult> completedActivation() {
+        return CompletableFuture.completedFuture(new RoutePolicyActivationResult(
+                ActivationOutcome.ACTIVATED, "1.0.0", CHECKSUM, "ACTIVATED", NOW));
     }
 
     private static ReleaseTarget target(String serviceId) {

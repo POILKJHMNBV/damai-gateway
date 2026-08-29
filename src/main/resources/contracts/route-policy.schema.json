@@ -1,0 +1,206 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://damai.example.invalid/schemas/gateway-route-policy-bundle.json",
+  "title": "Gateway Route Policy Bundle",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "issuedAt", "routes", "securityPolicies", "trafficPolicies", "resiliencePolicies", "canaryPolicies", "defaults"],
+  "properties": {
+    "version": {
+      "type": "string",
+      "description": "SemVer 2.0.0; numeric prerelease identifiers must not contain leading zeroes.",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(?:0|[1-9][0-9]*|[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9][0-9]*|[A-Za-z-][0-9A-Za-z-]*))*)?(\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$",
+      "maxLength": 64
+    },
+    "issuedAt": { "type": "string", "format": "date-time" },
+    "checksum": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "routes": { "type": "array", "minItems": 1, "maxItems": 1000, "items": { "$ref": "#/$defs/route" } },
+    "securityPolicies": { "type": "object", "maxProperties": 1000, "additionalProperties": { "$ref": "#/$defs/securityPolicy" } },
+    "trafficPolicies": { "type": "object", "maxProperties": 1000, "additionalProperties": { "$ref": "#/$defs/trafficPolicy" } },
+    "resiliencePolicies": { "type": "object", "maxProperties": 1000, "additionalProperties": { "$ref": "#/$defs/resiliencePolicy" } },
+    "canaryPolicies": { "type": "object", "maxProperties": 1000, "additionalProperties": { "$ref": "#/$defs/canaryPolicy" } },
+    "defaults": { "$ref": "#/$defs/gatewayDefaults" }
+  },
+  "$defs": {
+    "route": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["routeId", "uri", "order", "paths", "methods", "stripPrefix", "securityPolicyRef", "resiliencePolicyRef", "protocolPolicy", "legacyCompatibility", "enabled"],
+      "properties": {
+        "routeId": { "type": "string", "pattern": "^[a-zA-Z0-9._-]{1,96}$" },
+        "uri": { "type": "string", "format": "uri", "pattern": "^(lb|https)://", "maxLength": 2048 },
+        "order": { "type": "integer", "minimum": -10000, "maximum": 10000 },
+        "paths": { "type": "array", "minItems": 1, "maxItems": 16, "items": { "type": "string", "minLength": 1, "maxLength": 512, "pattern": "^/" } },
+        "methods": { "type": "array", "maxItems": 7, "uniqueItems": true, "description": "CONNECT and TRACE are denied; no approved internal scenario exists.", "items": { "enum": ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"] } },
+        "stripPrefix": { "type": "integer", "minimum": 0, "maximum": 10 },
+        "securityPolicyRef": { "type": "string", "minLength": 1 },
+        "trafficPolicyRef": { "type": "string", "minLength": 1 },
+        "resiliencePolicyRef": { "type": "string", "minLength": 1 },
+        "canaryPolicyRef": { "type": "string", "minLength": 1 },
+        "protocolPolicy": { "$ref": "#/$defs/protocolPolicy" },
+        "legacyCompatibility": { "$ref": "#/$defs/legacyCompatibility" },
+        "enabled": { "type": "boolean" }
+      }
+    },
+    "securityPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["authenticationMode", "requiredScopes", "requiredRoles", "allowedChannels", "signatureMode", "replayProtection", "requestEncryptionMode", "responseEncryptionMode", "internalRoute", "failureMode"],
+      "properties": {
+        "authenticationMode": { "enum": ["PUBLIC", "JWT", "LEGACY_SESSION", "JWT_OR_LEGACY"] },
+        "requiredScopes": { "type": "array", "maxItems": 64, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 128 } },
+        "requiredRoles": { "type": "array", "maxItems": 64, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 128 } },
+        "allowedChannels": { "type": "array", "maxItems": 64, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 128 } },
+        "signatureMode": { "enum": ["NONE", "OPTIONAL", "REQUIRED"] },
+        "replayProtection": { "type": "boolean" },
+        "requestEncryptionMode": { "enum": ["NONE", "LEGACY_V1", "HYBRID_V2"] },
+        "responseEncryptionMode": { "enum": ["NONE", "LEGACY_V1", "HYBRID_V2"] },
+        "internalRoute": { "type": "boolean" },
+        "failureMode": { "enum": ["DENY"] }
+      }
+    },
+    "trafficPolicy": {
+      "type": "object",
+      "description": "The containing map key must equal this object's policyId; this semantic equality is checked after schema validation.",
+      "additionalProperties": false,
+      "required": ["policyId", "dimensions", "tokenBucket", "quotas", "missingKeyAction", "backendFailureMode", "localConcurrency", "denyStatus"],
+      "properties": {
+        "policyId": { "type": "string", "minLength": 1 },
+        "dimensions": { "type": "array", "minItems": 1, "maxItems": 5, "uniqueItems": true, "items": { "enum": ["ROUTE", "CHANNEL", "PRINCIPAL", "IP", "DEVICE"] } },
+        "tokenBucket": {
+          "type": "object", "additionalProperties": false,
+          "required": ["replenishRate", "burstCapacity", "requestedTokens"],
+          "properties": {
+            "replenishRate": { "type": "number", "exclusiveMinimum": 0, "maximum": 1000000 },
+            "burstCapacity": { "type": "integer", "minimum": 1, "maximum": 1000000000 },
+            "requestedTokens": { "type": "integer", "minimum": 1, "maximum": 1000000000 }
+          }
+        },
+        "quotas": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["windowMillis", "maximumRequests"],
+            "properties": {
+              "windowMillis": { "type": "integer", "minimum": 1, "maximum": 604800000 },
+              "maximumRequests": { "type": "integer", "minimum": 1, "maximum": 1000000000 }
+            }
+          }
+        },
+        "missingKeyAction": { "enum": ["DENY", "FALLBACK_KEY"] },
+        "backendFailureMode": { "enum": ["FAIL_OPEN", "FAIL_CLOSED", "LOCAL_FALLBACK"] },
+        "localConcurrency": {
+          "type": "object", "additionalProperties": false,
+          "required": ["maxConcurrent", "maxWaitMillis", "maxQueue"],
+          "properties": {
+            "maxConcurrent": { "type": "integer", "minimum": 1, "maximum": 100000 },
+            "maxWaitMillis": { "type": "integer", "minimum": 0, "maximum": 30000 },
+            "maxQueue": { "type": "integer", "minimum": 0, "maximum": 100000 }
+          }
+        },
+        "denyStatus": { "type": "integer", "minimum": 400, "maximum": 599 }
+      }
+    },
+    "resiliencePolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["connectTimeoutMillis", "responseTimeoutMillis", "circuitBreaker", "retry", "fallback"],
+      "properties": {
+        "connectTimeoutMillis": { "type": "integer", "minimum": 1, "maximum": 30000 },
+        "responseTimeoutMillis": { "type": "integer", "minimum": 1, "maximum": 300000 },
+        "circuitBreaker": {
+          "type": "object", "additionalProperties": false,
+          "required": ["slidingWindow", "failureThresholdBasisPoints", "slowCallThresholdMillis", "openDurationMillis"],
+          "properties": {
+            "slidingWindow": { "type": "integer", "minimum": 1, "maximum": 1000 },
+            "failureThresholdBasisPoints": { "type": "integer", "minimum": 0, "maximum": 10000 },
+            "slowCallThresholdMillis": { "type": "integer", "minimum": 1, "maximum": 300000 },
+            "openDurationMillis": { "type": "integer", "minimum": 1, "maximum": 300000 }
+          }
+        },
+        "retry": {
+          "type": "object", "additionalProperties": false,
+          "required": ["maxAttempts", "methods", "statuses", "exceptions", "backoffMillis", "jitterMillis", "totalBudgetMillis", "allowNonIdempotent", "requireIdempotencyKey"],
+          "properties": {
+            "maxAttempts": { "type": "integer", "minimum": 1, "maximum": 3 },
+            "methods": { "type": "array", "maxItems": 7, "uniqueItems": true, "description": "CONNECT and TRACE are denied; no approved internal scenario exists.", "items": { "enum": ["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"] } },
+            "statuses": { "type": "array", "maxItems": 16, "uniqueItems": true, "items": { "type": "integer", "minimum": 100, "maximum": 599 } },
+            "exceptions": { "type": "array", "maxItems": 16, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 256 } },
+            "backoffMillis": { "type": "integer", "minimum": 0, "maximum": 5000 },
+            "jitterMillis": { "type": "integer", "minimum": 0, "maximum": 5000 },
+            "totalBudgetMillis": { "type": "integer", "minimum": 1, "maximum": 30000 },
+            "allowNonIdempotent": { "type": "boolean" },
+            "requireIdempotencyKey": { "type": "boolean" }
+          }
+        },
+        "fallback": { "enum": ["NONE", "PROBLEM_DETAIL", "FORWARD_INTERNAL"] },
+        "bulkheadRef": { "type": "string", "minLength": 1 }
+      }
+    },
+    "canaryPolicy": {
+      "type": "object",
+      "description": "The containing map key must equal this object's policyId; this semantic equality is checked after schema validation.",
+      "additionalProperties": false,
+      "required": ["policyId", "enabled", "percentageBasisPoints", "whitelistSubjects", "whitelistDevices", "whitelistChannels", "hashKeyPriority", "stableSaltVersion", "stableTarget", "canaryTarget", "missingIdentityAction"],
+      "properties": {
+        "policyId": { "type": "string", "minLength": 1 },
+        "enabled": { "type": "boolean" },
+        "percentageBasisPoints": { "type": "integer", "minimum": 0, "maximum": 10000 },
+        "whitelistSubjects": { "type": "array", "maxItems": 10000, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 128 } },
+        "whitelistDevices": { "type": "array", "maxItems": 10000, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 128 } },
+        "whitelistChannels": { "type": "array", "maxItems": 10000, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 128 } },
+        "hashKeyPriority": { "type": "array", "minItems": 1, "maxItems": 4, "uniqueItems": true, "items": { "enum": ["SUBJECT", "DEVICE", "CHANNEL", "IP"] } },
+        "stableSaltVersion": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "stableTarget": { "$ref": "#/$defs/releaseTarget" },
+        "canaryTarget": { "$ref": "#/$defs/releaseTarget" },
+        "missingIdentityAction": { "enum": ["STABLE", "REJECT", "RANDOM"] }
+      }
+    },
+    "releaseTarget": {
+      "type": "object", "additionalProperties": false,
+      "description": "versionLabel is optional metadata; service selection is defined by serviceId and metadataSelector.",
+      "required": ["serviceId", "metadataSelector"],
+      "properties": {
+        "serviceId": { "type": "string", "minLength": 1 },
+        "metadataSelector": { "type": "object", "maxProperties": 32, "additionalProperties": { "type": "string", "maxLength": 256 } },
+        "versionLabel": { "type": "string", "minLength": 1 }
+      }
+    },
+    "protocolPolicy": {
+      "type": "object", "additionalProperties": false,
+      "required": ["streaming", "websocket", "maxRequestBytes", "maxResponseTransformBytes", "allowedRequestContentTypes", "responseTransformContentTypes", "responseCacheEnabled", "requestBodyRequired"],
+      "properties": {
+        "streaming": { "type": "boolean" },
+        "websocket": { "type": "boolean" },
+        "maxRequestBytes": { "type": "integer", "minimum": 0, "maximum": 1073741824 },
+        "maxResponseTransformBytes": { "type": "integer", "minimum": 0, "maximum": 16777216 },
+        "allowedRequestContentTypes": { "type": "array", "maxItems": 64, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 128 } },
+        "responseTransformContentTypes": { "type": "array", "maxItems": 64, "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 128 } },
+        "responseCacheEnabled": { "type": "boolean" },
+        "requestBodyRequired": { "type": "boolean" }
+      }
+    },
+    "legacyCompatibility": {
+      "type": "object", "additionalProperties": false,
+      "required": ["legacyErrorEnvelope", "legacyIdentityHeaders", "forceHttp200Errors"],
+      "properties": {
+        "legacyErrorEnvelope": { "type": "boolean" },
+        "legacyIdentityHeaders": { "type": "boolean" },
+        "forceHttp200Errors": { "type": "boolean" }
+      }
+    },
+    "gatewayDefaults": {
+      "type": "object", "additionalProperties": false,
+      "required": ["connectTimeoutMillis", "responseTimeoutMillis", "maxRequestBytes", "discoveryLocatorEnabled"],
+      "properties": {
+        "connectTimeoutMillis": { "type": "integer", "minimum": 1, "maximum": 30000 },
+        "responseTimeoutMillis": { "type": "integer", "minimum": 1, "maximum": 300000 },
+        "maxRequestBytes": { "type": "integer", "minimum": 1, "maximum": 1073741824 },
+        "discoveryLocatorEnabled": { "const": false }
+      }
+    }
+  }
+}
+
+

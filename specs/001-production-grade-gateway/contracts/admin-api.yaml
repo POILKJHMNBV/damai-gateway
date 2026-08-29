@@ -179,7 +179,7 @@ components:
               path: { type: string }
               message: { type: string }
     ActivationCommand:
-      description: External PUBLISH carries bounded raw JSON for server validation; the internal activation command is created only from the validator-issued ValidatedRoutePolicyDocument. ROLLBACK carries only an exact snapshot key and idempotency key.
+      description: External PUBLISH carries bounded raw JSON for server validation; package-private trusted documents and activation commands remain internal to application.service.routing and never enter this API. ROLLBACK carries only an exact snapshot key and idempotency key.
       oneOf:
         - $ref: '#/components/schemas/PublishActivation'
         - $ref: '#/components/schemas/RollbackActivation'

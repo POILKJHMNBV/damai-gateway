@@ -1,5 +1,6 @@
-package com.damai.gateway.application.port.in.routing;
+package com.damai.gateway.application.service.routing;
 
+import com.damai.gateway.application.port.in.routing.RoutePolicyCandidate;
 import com.damai.gateway.domain.DomainValidation;
 import com.damai.gateway.domain.routing.RoutePolicyBundle;
 
@@ -19,10 +20,10 @@ import java.util.Objects;
  * @param version 校验时确认的严格 SemVer 版本
  * @param checksum 校验时确认的小写 SHA-256 校验和
  */
-public final class ValidatedRoutePolicyDocument {
+final class ValidatedRoutePolicyDocument {
 
     /** 原始策略文档的最大 UTF-8 字节数，与候选和持久化文档一致。 */
-    public static final int MAX_UTF8_BYTES = RoutePolicyCandidate.MAX_UTF8_BYTES;
+    static final int MAX_UTF8_BYTES = RoutePolicyCandidate.MAX_UTF8_BYTES;
 
     private final String rawJson;
     private final RoutePolicyBundle bundle;
