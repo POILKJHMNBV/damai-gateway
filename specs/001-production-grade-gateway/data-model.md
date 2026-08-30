@@ -278,6 +278,14 @@ revision 严格高于当前 revision 时 compare-and-set；SemVer 只用于正�
 UTF-8 JSON；ROLLBACK 字段为模式、严格 SemVer version 与 lowercase checksum；对完整帧
 计算 SHA-256，禁止无长度边界的字符串拼接。
 
+### Source and persistence adapter boundaries
+
+- `T026` 的 `infrastructure.nacos.NacosRoutePolicySource` 只输出有界 raw JSON。它不构造 domain、不调用 `RoutePolicyPublicationUseCase`、不写入 runtime snapshot。Nacos 配置变更的入站 adapter 位于 `interfaces.config`，由 T029 负责调用发布用例并连接观测结果。
+- `T027` 的 classpath/local source 是运维配置提供的只读静态灾备输入，位于独立的 local source 文件/目录；它与 T028 管理的持久化 LKG 镜像使用不同文件/目录，不承担写回、快照持久化或幂等恢复。
+- `T028` 同时提供真实 `RuntimeSnapshotStore` 和真实 `PolicyActivationIdempotencyStore` adapter。adapter 只实现端口持久化语义，不实现 T025 的校验、SemVer admission、发布/回滚编排、幂等流程或进程内 `AtomicReference` 切换。
+- Redis 是集群共享的 revision、历史、最高水位、commit receipt 和激活幂等状态的权威原子存储；本地完整性校验文件只作为 T028 的 LKG 启动灾备镜像，不能成为第二个线性化点。
+- T029 只连接来源事件、发布用例、失败指标/日志/审计；source、校验器和 persistence 均由其既有任务提供，不在 T029 重复实现。
+
 ## 9. Error model
 
 ### GatewayProblemDetail
@@ -340,8 +348,10 @@ UTF-8 JSON；ROLLBACK 字段为模式、严格 SemVer version 与 lowercase chec
 |---|---|---|
 | Local Caffeine | credentials/policies/JWK derived cache | minutes, bounded |
 | Redis | legacy session, nonce, distributed rate state, temporary blocklist | seconds to hours |
-| Nacos Config | route/policy bundle references | versioned |
-| Local file | last-known-good encrypted or integrity-checked snapshot | latest N versions |
+| Nacos Config | T026 读取的有界、版本化 route/policy raw JSON source | source retention/version policy |
+| Classpath/local source file | T027 的运维静态灾备 raw JSON 输入；只读且与 T028 LKG 路径分离 | operator-managed, bounded |
+| Redis RuntimeSnapshotStore + PolicyActivationIdempotencyStore | 集群共享 active pointer、revision、历史、LKG 元数据、最高水位、commit receipt 和激活幂等状态 | authoritative atomic transactions/scripts; bounded retention/TTL |
+| Local integrity-checked LKG mirror | T028 的启动灾备镜像；仅在 Redis 不可用/启动恢复场景使用 | latest bounded valid image; never a second linearization point |
 | Kafka | audit events | broker policy |
 
 首版不使用关系数据库。

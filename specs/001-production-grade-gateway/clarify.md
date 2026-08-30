@@ -49,7 +49,7 @@
 | CL-058 | 普通启动默认连接真实基础设施吗？ | 是。仓库所有者要求 `application.yml` 默认 `real-infra`，方便工作站直接使用本地虚拟机 Nacos、Redis、Kafka；普通构建测试必须显式使用 `local`/`test`，生产必须显式使用 `prod` 且不得继承开发值。 | 兼顾真实组件开发效率、构建可重复性和生产配置隔离。 |
 | CL-059 | 策略数值只校验下限吗？ | 否。`DomainLimits`、领域构造器和 schema 使用同一硬上限：路由/每类策略 1,000，paths 16，小集合 64，quota windows 8，白名单 10,000，request/transform body 1 GiB/16 MiB，连接/响应超时 30 秒/5 分钟，retry 3 次/5 秒退避/30 秒预算，令牌或配额、本地并发/队列等均按 spec 表约束。 | 防止合法格式的极端配置造成内存、等待、重试或状态空间失控。 |
 | CL-060 | 审计主体和客户端地址如何脱敏？ | 只能使用带 keyVersion 的 HMAC-SHA-256 伪名值对象；摘要为小写 64 位十六进制，诊断文本不得输出版本或摘要，任意 String/明文不得进入事件字段。 | 普通 SHA-256 对低熵标识可被字典反查，类型边界必须阻止误传明文。 |
-| CL-061 | T025 与 T028 如何划分职责？ | T025 只负责 `RoutePolicyPublicationUseCase` 的 PUBLISH/ROLLBACK 应用编排、幂等、完整校验、SemVer admission 结果处理、`GatewayRuntimeSnapshot` 和进程内 `AtomicReference`，并使用 fake `RuntimeSnapshotStore` 测试；T028 才实现真实持久化 adapter，独占原子提交、历史/LKG/最高水位、retention、损坏检测和重启恢复。 | 防止应用编排任务提前实现基础设施细节，也避免持久化任务重新实现发布规则。 |
+| CL-061 | T025 与 T028 如何划分职责？ | T025 只负责 `RoutePolicyPublicationUseCase` 的 PUBLISH/ROLLBACK 应用编排、幂等、完整校验、SemVer admission 结果处理、`GatewayRuntimeSnapshot` 和进程内 `AtomicReference`，并使用 fake `RuntimeSnapshotStore` 测试；T028 才实现真实 `RuntimeSnapshotStore` 与真实 `PolicyActivationIdempotencyStore` adapter，独占原子提交、历史/LKG/最高水位、retention、损坏检测和重启恢复。 | 防止应用编排任务提前实现基础设施细节，也避免持久化任务重新实现发布规则。 |
 | CL-062 | 发布与回滚在哪里完成线性化和运行时切换？ | `RuntimeSnapshotStore.commitPublication`/`commitRollback` 的原子提交是各自动作唯一线性化点，必须返回持久化单调 revision 与提交后最终 active document；PUBLISH/ROLLBACK 共用同一 revision。`AtomicReference` 只接受 revision 更高的提交结果，不按 SemVer 决定回滚覆盖。 | 持久化顺序成为跨并发和重启的一致事实，回滚旧 SemVer 仍能以更新 revision 安全生效。 |
 | CL-063 | 持久化成功但幂等 complete 失败时能否 release？ | 不能。只有持久化提交前的无副作用瞬时失败可 release；提交成功后必须保留 claim，重试通过持久化提交/活动状态对账恢复，或命中同一幂等提交结果。 | 防止已生效发布被释放后再次执行，造成双重提交或错误覆盖。 |
 | CL-064 | 发布用例如何表达处理中？ | 返回契约使用独立 operation status 区分 `IN_PROGRESS` 与 `COMPLETED`；处理中不携带 outcome、revision 或 `completedAt`，不得借用 `UNCHANGED`、`SOURCE_UNAVAILABLE` 或伪造完成时间。 | 防止调用方把尚未完成的操作缓存或审计为终态。 |
@@ -136,3 +136,15 @@
 - 生产 SLO 告警阈值与压测机器规格。
 
 本地虚拟机默认值只用于 Codex 开发验证，不得复制到生产 profile、镜像或部署清单。其余值只影响部署，不改变领域与应用设计，因此不阻塞 `$speckit-implement`。
+
+## 11. Phase 3 task ownership correction (2026-08-30)
+
+| ID | Question | Resolved decision | Rationale |
+|---|---|---|---|
+| CL-072 | T026 的 Nacos source 属于哪一层？ | `NacosRoutePolicySource` 固定位于 `infrastructure.nacos`，只读取并输出有界 raw JSON；不得构造 domain、调用发布用例或直接修改 runtime snapshot。 | 保持 source adapter 与应用发布编排、运行时切换的边界。 |
+| CL-073 | Nacos 配置变更如何进入应用？ | Nacos 变更的入站 adapter 固定位于 `interfaces.config`，由其调用 `RoutePolicyPublicationUseCase`；`infrastructure` 不承担应用编排。该连接与失败指标、日志、审计由 T029 负责。 | 防止 outbound/source adapter 反向承载 application orchestration。 |
+| CL-074 | T027 的 classpath/local source 与 T028 的 LKG 有何关系？ | T027 只提供运维配置的只读静态灾备 raw JSON，并使用与 T028 持久化 LKG 镜像不同的文件/目录和职责；不写回、不持久化、不恢复幂等状态。 | 防止静态 source 与持久化恢复状态互相覆盖或形成隐含第二存储。 |
+| CL-075 | T028 真实 adapter 的范围是什么？ | T028 同时实现真实 `RuntimeSnapshotStore` 和真实 `PolicyActivationIdempotencyStore` adapter，只实现端口持久化语义；不重新实现 T025 的校验、SemVer admission、发布/回滚或幂等编排。 | 让应用规则由 T025 唯一拥有，基础设施只提供存储原子性。 |
+| CL-076 | T029 是否实现 source、校验或 persistence？ | 否。T029 只连接来源事件、`RoutePolicyPublicationUseCase`、失败指标/日志/审计，并在失败或非法更新时保持旧 snapshot。 | 将故障传播和可观测性收口，避免重复实现已有组件。 |
+| CL-077 | 集群共享状态的权威存储是什么？ | Redis 是 revision、历史、最高水位、commit receipt 和激活幂等状态的权威原子存储；本地完整性校验文件仅为 T028 管理的 LKG 启动灾备镜像，不是第二线性化点，且不得与 T027 文件/目录复用。 | 保证跨实例一致性并保留无 Redis 启动时的有限灾备能力。 |
+| CL-078 | 普通构建是否依赖真实基础设施？ | 否。普通 `mvn -B -ntp clean verify` 必须保持外部基础设施无关；真实 Nacos/Redis 验证单独进行。 | 保持构建可重复和与外部环境隔离。 |

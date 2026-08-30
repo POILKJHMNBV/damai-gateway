@@ -17,7 +17,11 @@ specs/001-production-grade-gateway/
 随后执行 $speckit-implement：
 - 只执行用户在当前会话中明确指定的 task ID；没有明确 task ID 时不得自行选择任务。
 - 策略契约必须保持：严格 SemVer 2.0.0 precedence（仅 build metadata 不同属于同一准入版本）、原始小写 64 位 SHA-256、JCS checksum 排除顶层 checksum；公开校验端口只返回安全结果，外部 PUBLISH 只携带有界 raw JSON/idempotency key。完整校验后仅能在 `application.service.routing` 内部签发 package-private `ValidatedRoutePolicyDocument`，内部 package-private `ActivateRoutePolicyCommand` 的 PUBLISH 只能消费该可信产物，不能消费普通 bundle；ROLLBACK 只携带 version/checksum/idempotency key，并从可信历史精确加载原始 JSON 后重新签发可信产物。
-- T025 只负责 `RoutePolicyPublicationUseCase` 的 PUBLISH/ROLLBACK 应用编排、幂等、完整校验、SemVer admission 结果处理、`GatewayRuntimeSnapshot` 与进程内 `AtomicReference`，测试只使用 fake `RuntimeSnapshotStore`；T028 才实现真实持久化 adapter，负责原子提交、历史/LKG/最高水位、共享单调 revision、retention、损坏检测和重启恢复。不得跨任务搬移职责。
+- T025 只负责 `RoutePolicyPublicationUseCase` 的 PUBLISH/ROLLBACK 应用编排、幂等、完整校验、SemVer admission 结果处理、`GatewayRuntimeSnapshot` 与进程内 `AtomicReference`，测试只使用 fake `RuntimeSnapshotStore`；T028 才实现真实 `RuntimeSnapshotStore` 与真实 `PolicyActivationIdempotencyStore` adapter，负责原子提交、历史/LKG/最高水位、共享单调 revision、retention、损坏检测和重启恢复。不得跨任务搬移职责。
+- T026 的 `NacosRoutePolicySource` 固定位于 `infrastructure.nacos`，只能输出有界 raw JSON；不得构造 domain、调用 `RoutePolicyPublicationUseCase` 或直接修改 runtime snapshot。Nacos 配置变更的入站 adapter 固定位于 `interfaces.config`，由 T029 负责调用发布用例并连接来源失败与指标、日志、审计；不得在 infrastructure 中承担应用编排。
+- T027 的 classpath/local source 是运维配置的只读静态灾备 raw JSON 输入，使用与 T028 持久化 LKG 镜像不同的文件/目录和职责，不写回、不保存 runtime snapshot 或幂等状态。
+- T028 同时实现真实 `RuntimeSnapshotStore` adapter 和真实 `PolicyActivationIdempotencyStore` adapter，只实现端口持久化语义。Redis 是集群共享 revision、历史、最高水位、commit receipt 和激活幂等状态的权威原子存储；本地完整性校验文件仅是独立的 LKG 启动灾备镜像，不是第二线性化点。T028 不重新实现 T025 的校验、SemVer admission、发布/回滚或幂等编排。
+- T029 只连接来源事件、`RoutePolicyPublicationUseCase`、失败指标/结构化日志/审计；无效更新或来源故障继续使用旧 snapshot，不重新实现 source、校验器或 persistence。
 - `RuntimeSnapshotStore.commitPublication`/`commitRollback` 是各自动作的唯一线性化点，必须返回持久化 revision 与最终 active document；PUBLISH/ROLLBACK 共用一条 revision 序列。`AtomicReference` 只接受 revision 更高的提交结果，不能按 SemVer 阻止显式回滚覆盖，也不能在提交前切换。持久化提交成功后，幂等 complete 失败不得 release；重试必须与持久化提交/活动状态对账恢复或命中同一幂等提交。`RuntimeSnapshotStore` 不得从 bundle 反序列化原始 JSON。
 - `RoutePolicyPublicationUseCase` 必须用判别状态区分 `IN_PROGRESS` 与 `COMPLETED`；处理中不携带 outcome、revision 或 `completedAt`，不得借用 `UNCHANGED`/`SOURCE_UNAVAILABLE` 或伪造完成时间。`ACTIVATED`、`ROLLED_BACK`、`UNCHANGED` 等成功终态必须携带持久化 revision；`StoredActivationResult` 保存同一 revision，并原样重放 outcome、version、checksum、revision、decisionCode 和 `completedAt`。
 - 每次成功或幂等快照提交都必须在同一持久化事务中写入有界 commit receipt：receipt 以不透明 `ActivationCommitReference` 精确查找，保存原 outcome、revision、最终 `StoredRoutePolicyDocument` 和持久化 `committedAt`。后续操作推进 active 后 receipt 仍是原提交事实；其 TTL 不短于 activation completed TTL，最大条目数为有限正数，不得驱逐仍被未过期完成记录引用的 receipt。`RevisionedActiveSnapshot` 也保存同源持久化 `committedAt`，应用层不得补造。
@@ -42,8 +46,8 @@ specs/001-production-grade-gateway/
 
 ## Phase 3 recommended slices
 
-后续会话一次只授权一个切片：T022–T024、T025（fake store 应用编排）、T026–T027、
-T028（真实持久化 adapter）、T029、T030–T032。每片完成并通过
+后续会话一次只授权一个切片：T022–T024、T025（fake store 应用编排）、T026、T027、
+T028（两个真实持久化 adapter）、T029、T030–T032。每片完成并通过
 `mvn -B -ntp clean verify` 后停止，不自动进入下一片。
 
 ## Current route-policy validation status

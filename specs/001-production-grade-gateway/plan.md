@@ -82,12 +82,14 @@ src/main/java/com/damai/gateway/
 │   └── service/        # 具体应用服务与包内可信协作类型
 │       └── routing/    # 策略校验/激活实现、内部可信文档与内部命令
 ├── interfaces/
+│   ├── config/       # Nacos/local 来源事件入站 adapter，调用 application use case
 │   ├── filter/
 │   ├── handler/
 │   ├── admin/
 │   └── mapper/
 └── infrastructure/
     ├── nacos/
+    ├── local/         # classpath/local 静态运维 source，不承载 LKG 持久化
     ├── redis/
     ├── kafka/
     ├── oauth/
@@ -142,15 +144,23 @@ Filter 顺序必须用常量和架构测试固定：
 - 公开校验入站端口接收有界原始 JSON 候选并只返回安全 `ValidationResult`；外部发布入站端口同样接收 raw JSON 与幂等键。`application.service.routing` 内部完整执行 schema、语义和 JCS/checksum 校验并按 path/code/message 收集全部违规；无违规时才在同包签发 package-private `ValidatedRoutePolicyDocument` 并创建 package-private 激活命令。公开端口不得暴露或接受可信文档、普通 `RoutePolicyBundle` 或内部激活命令。
 - checksum 使用去除顶层 checksum 后的 RFC 8785/JCS UTF-8 canonical JSON；不物化 schema 默认值，数组顺序保留，摘要为小写 SHA-256。
 - 版本使用 SemVer 2.0.0 precedence；T025 在应用编排中处理 admission 结果：正常发布必须高于持久化历史最高 precedence，precedence 相等（含仅 build metadata 不同）时只有同 checksum 才幂等；回滚必须显式指定匹配的可信历史快照且不降低历史版本水位。
-- T025 负责 `RoutePolicyPublicationUseCase` 的 PUBLISH/ROLLBACK 编排、幂等、完整校验、SemVer admission、`GatewayRuntimeSnapshot` 与进程内 `AtomicReference`；其测试只使用 fake `RuntimeSnapshotStore`。T028 才提供真实持久化 adapter，并负责原子提交、历史/LKG/最高水位、单调 revision、retention、损坏检测和重启恢复。
+- T025 负责 `RoutePolicyPublicationUseCase` 的 PUBLISH/ROLLBACK 编排、幂等、完整校验、SemVer admission、`GatewayRuntimeSnapshot` 与进程内 `AtomicReference`；其测试只使用 fake `RuntimeSnapshotStore`。T028 才提供真实 `RuntimeSnapshotStore` 与真实 `PolicyActivationIdempotencyStore` adapter，并负责原子提交、历史/LKG/最高水位、单调 revision、retention、损坏检测和重启恢复。
 - `RuntimeSnapshotStore.commitPublication`/`commitRollback` 的原子提交是唯一线性化点，二者返回持久化 revision 和最终 active document，并共用同一单调 revision。应用层只能从该提交结果构造不可变 `GatewayRuntimeSnapshot`；`AtomicReference` 仅接受 revision 严格更高的候选，不按 SemVer 判定回滚覆盖，也不在提交前切换。
 - 若持久化提交成功而幂等 `complete` 失败，应用服务不得 `release` claim；重试必须与持久化提交/活动状态对账后恢复，或命中同一幂等提交结果。只有提交前且无持久化副作用的瞬时失败才可安全释放。
 - `RoutePolicyPublicationUseCase` 返回带判别状态的应用结果：`IN_PROGRESS` 不携带终态 outcome/revision/`completedAt`，`COMPLETED` 才携带终态。`ACTIVATED`、`ROLLED_BACK`、`UNCHANGED` 必须携带持久化 revision，`StoredActivationResult` 保存该 revision 以保证重放一致。
 - 每次成功或幂等快照提交必须在同一事务保存 commit receipt：不透明 `ActivationCommitReference`、原 outcome、revision、最终 document 与持久化 `committedAt`。receipt 即使在 active 被后续提交推进后仍可读取；TTL 不短于 activation completed TTL，并有有限正容量上限。冲突不携带 snapshot，也不伪造 receipt。
 - 操作指纹使用固定 V1 domain 与逐字段 4-byte unsigned big-endian 长度前缀。PUBLISH 帧包含模式和精确 raw UTF-8 JSON；ROLLBACK 帧包含模式、严格 version 与 lowercase checksum；整帧 SHA-256，禁止字符串直接拼接。
 - `GatewayRuntimeSnapshot` 位于 application model；只读查询端口返回 `Optional`，未初始化不构造默认策略。每个请求只在开始时读取一次 snapshot 对象，并贯穿整个请求，避免处理中途混用 revision。
-- 保存最近有效快照到本地文件，带 checksum；启动时 Nacos 不可用可加载快照。
+- 由 T028 管理独立的本地完整性校验 LKG 启动灾备镜像，带 checksum；启动时 Nacos/Redis 不可用可按受限恢复策略加载；T027 的静态 source 不写入该镜像。
 - Discovery Locator 默认关闭；路由只来自已验证 bundle。
+
+### 6.3 Phase 3 ownership boundaries
+
+- `T026` 的 `infrastructure.nacos.NacosRoutePolicySource` 是只读 source adapter，只返回有界 raw JSON；不构造 domain、不调用 `RoutePolicyPublicationUseCase`、不修改 runtime snapshot。Nacos 配置变更的入站 adapter 放在 `interfaces.config`，由 T029 负责把事件交给发布用例。
+- `T027` 的 `infrastructure.local` classpath/local source 只读取运维配置提供的静态 raw JSON。它使用与 T028 的持久化 LKG 镜像不同的文件/目录，不能写回该镜像，也不负责 runtime snapshot、历史或幂等状态恢复。
+- `T028` 同时提供真实 `RuntimeSnapshotStore` 与真实 `PolicyActivationIdempotencyStore` adapter，只实现端口持久化语义。Redis 是集群共享 revision、历史、最高水位、receipt 和激活幂等状态的权威原子存储；本地完整性校验文件仅是独立的 LKG 启动灾备镜像，不是第二线性化点。T028 不重新实现 T025 的校验、admission、编排、幂等流程或进程内快照切换。
+- `T029` 只连接 Nacos/local 来源事件、`RoutePolicyPublicationUseCase` 和失败指标/结构化日志/审计事件；失败或非法更新继续使用旧 snapshot。T029 不重新实现 source、校验器或 persistence。
+- 普通 `mvn -B -ntp clean verify` 必须保持外部基础设施无关；真实组件验证不得成为普通构建的隐式依赖。
 
 ### 6.1 Phase 2 contract closure
 
@@ -184,10 +194,13 @@ spec 表、`DomainLimits` 和 schema 三方对齐。本阶段不实现任何 ada
 Phase 3 按可独立验证的依赖切片推进，不跨片顺手实现：T022–T024 完成 schema format
 assertion、raw JSON 映射/语义和 JCS checksum；T025 使用 fake store 完成 PUBLISH/ROLLBACK
 应用编排、`IN_PROGRESS`/终态判别、成功 revision/幂等重放、V1 长度前缀指纹、commit receipt
-恢复、revision 门控的 application snapshot 与单次请求读取；T026–T027 接入 Nacos 和本地
-来源并统一进入 raw validation pipeline；T028 只实现真实 `RuntimeSnapshotStore` adapter 的
-原子持久化、共享 revision/`committedAt`、历史/LKG/水位、receipt retention/容量、损坏检测
-和重启恢复，T029 完成失败审计；
+恢复、revision 门控的 application snapshot 与单次请求读取；T026 只实现
+`infrastructure.nacos.NacosRoutePolicySource` 的有界 raw JSON source；T027 只实现独立的
+classpath/local 静态运维 source；T028 同时实现真实 `RuntimeSnapshotStore` 与
+`PolicyActivationIdempotencyStore` adapter 的 Redis 权威原子持久化、共享 revision/
+`committedAt`、历史/LKG/水位、receipt retention/容量、损坏检测和重启恢复；T029 在
+`interfaces.config` 连接来源事件与 `RoutePolicyPublicationUseCase`，并接入失败指标、日志
+和审计，不重新实现 source、校验器或 persistence。
 T030–T032 最后生成显式 RouteDefinition、提供旧路径配置示例并完成 Phase 3 集成测试。
 每片均以 `mvn -B -ntp clean verify` 通过为停止条件。
 

@@ -9,11 +9,21 @@
 
 ### Session 2026-08-29
 
-- Q: T025 与 T028 如何划分发布、回滚、运行时切换和持久化职责？ → A: T025 负责 `RoutePolicyPublicationUseCase` 的 PUBLISH/ROLLBACK 应用编排、幂等、校验、SemVer admission 结果处理、`GatewayRuntimeSnapshot` 与进程内 `AtomicReference`，并只用 fake `RuntimeSnapshotStore` 测试；T028 独占真实 `RuntimeSnapshotStore` 持久化 adapter、原子提交、历史/LKG/最高水位、共享单调 revision、retention、损坏检测和重启恢复。持久化原子提交是两种动作的唯一线性化点，提交结果必须返回持久化 revision 与最终 active document；进程内快照只接受更高 revision。提交成功后幂等 `complete` 失败不得 `release`，重试必须恢复或命中已提交结果。
+- Q: T025 与 T028 如何划分发布、回滚、运行时切换和持久化职责？ → A: T025 负责 `RoutePolicyPublicationUseCase` 的 PUBLISH/ROLLBACK 应用编排、幂等、校验、SemVer admission 结果处理、`GatewayRuntimeSnapshot` 与进程内 `AtomicReference`，并只用 fake `RuntimeSnapshotStore` 测试；T028 独占真实 `RuntimeSnapshotStore` 持久化 adapter 和真实 `PolicyActivationIdempotencyStore` adapter，负责原子提交、历史/LKG/最高水位、共享单调 revision、retention、损坏检测和重启恢复。持久化原子提交是两种动作的唯一线性化点，提交结果必须返回持久化 revision 与最终 active document；进程内快照只接受更高 revision。提交成功后幂等 `complete` 失败不得 `release`，重试必须恢复或命中已提交结果。
 
 ### Session 2026-08-30
 
 - Q: T025 实施前，处理中状态、成功 revision、提交恢复凭据、操作指纹和请求快照读取还必须满足哪些契约？ → A: `RoutePolicyPublicationUseCase` 必须以独立状态区分 `IN_PROGRESS` 与终态，处理中不得伪造终态 outcome 或 `completedAt`；成功终态及幂等完成记录必须携带持久化 revision。`RuntimeSnapshotStore` 必须在快照提交事务内保存带不透明 `ActivationCommitReference` 的有界 commit receipt，以恢复原 outcome、revision、document 与 `committedAt`；receipt TTL 不短于 activation completed TTL。操作指纹使用 V1 域分隔、长度前缀的确定性字节帧。`GatewayRuntimeSnapshot` 属于 application model，只读查询返回 `Optional`；请求开始只读一次并贯穿全请求。revisioned snapshot 与 receipt 都携带持久化 `committedAt`。
+
+### Session 2026-08-30 — Phase 3 task ownership correction
+
+- `T026` 的 `NacosRoutePolicySource` 只能位于 `infrastructure.nacos`，职责是通过 Nacos 读取并输出有界、未经信任的 raw JSON；它不得构造 domain 对象，不得调用发布用例，也不得直接修改 runtime snapshot。
+- Nacos 配置变更的入站 adapter 位于 `interfaces.config`。它接收来源事件、调用 `RoutePolicyPublicationUseCase`，并把结果交给应用边界；不得把应用编排或发布决策放进 `infrastructure`。
+- `T027` 的 classpath/local source 是运维配置提供的只读静态灾备输入，仅输出有界 raw JSON。它使用与 `T028` 持久化 LKG 镜像不同的文件/目录和生命周期，不负责写回、持久化快照或恢复幂等状态。
+- `T028` 同时实现真实 `RuntimeSnapshotStore` adapter 与真实 `PolicyActivationIdempotencyStore` adapter，只实现端口规定的持久化语义。它不得重新实现 `T025` 的校验、SemVer admission、发布/回滚编排、幂等流程或 `GatewayRuntimeSnapshot`/`AtomicReference` 运行时切换。
+- `T029` 负责把 Nacos/local 来源事件、`RoutePolicyPublicationUseCase` 以及失败指标、结构化日志和审计事件连接起来；它不得重新实现 source、校验器或 persistence。来源失败/非法输入必须保留当前有效 snapshot 并按既定观测契约记录。
+- Redis 是集群共享的 revision、历史、最高水位、commit receipt 和激活幂等状态的权威原子存储；T028 使用原子事务/脚本形成唯一线性化点。本地完整性校验文件只能作为 T028 管理的 LKG 启动灾备镜像，不得成为第二个线性化点，也不得与 T027 的静态输入共用文件或目录。
+- 普通 `mvn -B -ntp clean verify` 必须保持外部基础设施无关；Nacos、Redis 等真实组件验证不改变普通构建的隔离边界。
 
 ## 1. Scope
 
@@ -144,7 +154,7 @@
 - 校验和是 `SHA-256` 的小写 64 位十六进制文本，计算输入为去掉顶层 `checksum` 字段后的整个 JSON 文档：UTF-8 编码，按 RFC 8785/JCS 规范化对象键和值，数组顺序保持不变，不注入 schema `default`，再计算摘要。候选文档在 schema 阶段可以没有 checksum；进入可激活的 `RoutePolicyBundle` 前必须有且校验通过。
 - `version` 使用 SemVer 2.0.0。正常发布按 SemVer precedence 比较：只有高于历史最高已接受 precedence 的候选才能激活；precedence 相等（包括仅 build metadata 不同）的候选视为同一准入版本，只有 checksum 相同才作为幂等重复，否则冲突；低版本不得隐式回滚。
 - 公开 `RoutePolicyValidationUseCase` 只执行 validate-only 并返回安全 `ValidationResult`，不得向 interfaces 或其他调用方暴露 raw JSON、领域 bundle 或可信产物。外部 `PUBLISH` 通过 `RoutePolicyPublicationUseCase` 提交有界 raw JSON 与 `idempotencyKey`；其 `application.service.routing` 实现先完成 schema、映射、语义和 JCS/checksum 全量校验，再在同包内部签发只读且 package-private 的 `ValidatedRoutePolicyDocument`，并创建 package-private `ActivateRoutePolicyCommand`。内部 PUBLISH 命令只能携带该可信产物，不能携带普通 `RoutePolicyBundle` 或 raw candidate，因此调用方不能绕过校验。外部 `ROLLBACK` 只能携带目标 `version`、目标 `checksum` 和 `idempotencyKey`，不得携带 bundle；应用层必须按 version+checksum 从可信本地历史快照加载精确原始 JSON，重新签发可信产物后原子替换 active snapshot。可信产物、内部激活命令、构造器和签发入口均不得成为 `application.port.in` 的公开契约。
-- T025 的应用服务负责 PUBLISH/ROLLBACK 编排、幂等、完整校验、SemVer admission 结果处理、构造不可变 `GatewayRuntimeSnapshot` 和维护进程内 `AtomicReference`；它依赖 `RuntimeSnapshotStore` 端口，测试只使用 fake store，不实现真实持久化。T028 只实现该端口的真实持久化 adapter，并负责原子提交、历史、last-known-good、最高版本水位、retention、损坏检测和重启恢复。
+- T025 的应用服务负责 PUBLISH/ROLLBACK 编排、幂等、完整校验、SemVer admission 结果处理、构造不可变 `GatewayRuntimeSnapshot` 和维护进程内 `AtomicReference`；它依赖 `RuntimeSnapshotStore` 端口，测试只使用 fake store，不实现真实持久化。T028 实现真实 `RuntimeSnapshotStore` 与真实 `PolicyActivationIdempotencyStore` adapter，并负责原子提交、历史、last-known-good、最高版本水位、retention、损坏检测和重启恢复。
 - 已接受快照必须保留未经反向序列化改写的原始 JSON。`RuntimeSnapshotStore.commitPublication` 与 `commitRollback` 的原子提交分别是 PUBLISH 与 ROLLBACK 的唯一线性化点；正常发布必须在一次提交中更新有限历史、last-known-good、最高版本水位和活动指针，显式回滚只更新 last-known-good/活动指针且绝不降低最高版本水位。两种提交必须返回持久化单调 `revision` 与提交后最终 active document；PUBLISH 和 ROLLBACK 共用同一条 revision 序列。
 - 进程内 `AtomicReference<GatewayRuntimeSnapshot>` 只能用提交结果中的最终 active document 构造候选快照，并且只在持久化 `revision` 严格高于当前 revision 时替换；不得按 SemVer 判断回滚能否覆盖，也不得在存储提交前切换。
 - 激活幂等键必须与动作及精确载荷指纹原子绑定：同键同指纹在处理中返回处理中状态，完成后返回先前结果；同键不同指纹返回冲突。每次首次 claim 或租约到期后的重新 claim 都必须获得新的不透明 fencing token；`complete`/`release` 必须原子比较键、指纹和 token，旧 owner 即使稍后恢复也不能结束或释放新 owner 的租约。处理中租约、完成记录 TTL 和最大条目数均必须为有限正值。只有存储提交尚未成功的瞬时失败才可 `release`；一旦原子提交成功，即使幂等 `complete` 失败也不得 `release`，重试必须通过持久化提交/活动状态对账安全恢复，或命中同一幂等提交结果。
@@ -157,6 +167,13 @@
 - `ReleaseTarget.versionLabel` 是可选观测元数据；`trafficPolicies` 与 `canaryPolicies` 的 map key 必须分别等于内部 `policyId`，该等式属于 schema 之后的语义校验。没有经批准的内部 CONNECT/TRACE 场景，因此路由和重试策略默认拒绝这两个方法。
 - 策略校验入站边界接收有大小上限的原始 JSON 候选文档，先返回所有 schema/语义违规，再允许构造成领域包；违规项按 `path`、`code`、`message` 升序稳定排序，不能在首个错误处短路。版本或 checksum 尚不可读时在校验结果中省略对应字段。
 - 对外 `ValidationResult` 只包含 valid、可安全读取的 version/checksum 摘要和稳定排序的违规项；可信 raw JSON 与 bundle 不进入管理响应。校验失败通过携带该安全结果的应用异常返回。
+
+#### Phase 3 source and persistence boundaries
+
+- `T026` 的 `infrastructure.nacos.NacosRoutePolicySource` 与 `T027` 的 classpath/local source 都是 source adapter，只能产生有界 raw JSON；它们不构造 domain、不写 runtime snapshot，也不承担发布编排。Nacos 变更事件的入站 adapter 放在 `interfaces.config`，由 T029 调用 `RoutePolicyPublicationUseCase`。
+- `T027` 的静态运维灾备输入必须使用独立的文件/目录，不得复用 `T028` 的持久化 LKG 文件/目录。后者是启动恢复镜像，不是 source input。
+- `T028` 的 Redis 持久化 adapter 对集群共享的 revision、历史、最高水位、receipt 和激活幂等状态提供权威原子语义；本地完整性校验 LKG 文件只用于启动灾备，不能形成第二个可见生效或线性化点。
+- `T029` 只连接来源事件、发布用例与失败指标/日志/审计；无效更新或来源故障继续使用当前有效 snapshot，并把失败作为可观测结果传播。
 
 统一硬上限由 `DomainLimits`、领域构造器与 JSON Schema 同时执行，外部策略不得提高：
 
