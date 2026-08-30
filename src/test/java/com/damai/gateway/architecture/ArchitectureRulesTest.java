@@ -78,6 +78,21 @@ class ArchitectureRulesTest {
     }
 
     @Test
+    void outboundPortContractsRemainFrameworkFree() {
+        // 出站端口及其不可变结果只能使用 Java/领域类型，真实持久化技术必须留到 adapter。
+        ArchRule rule = classes()
+                .that().resideInAPackage("..application.port.out..")
+                .should().onlyDependOnClassesThat()
+                .resideInAnyPackage(
+                        "java..",
+                        "com.damai.gateway.application.port.out..",
+                        "com.damai.gateway.domain..")
+                .allowEmptyShould(true);
+
+        rule.check(importer.importPackages(BASE_PACKAGE));
+    }
+
+    @Test
     void applicationDoesNotDependOnInboundAdaptersOrRuntimeFrameworks() {
         // 应用层只表达用例编排和端口契约，不能把请求框架或外部运行时带入核心边界。
         ArchRule rule = noClasses()

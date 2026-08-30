@@ -17,7 +17,9 @@ specs/001-production-grade-gateway/
 随后执行 $speckit-implement：
 - 只执行用户在当前会话中明确指定的 task ID；没有明确 task ID 时不得自行选择任务。
 - 策略契约必须保持：严格 SemVer 2.0.0 precedence（仅 build metadata 不同属于同一准入版本）、原始小写 64 位 SHA-256、JCS checksum 排除顶层 checksum；公开校验端口只返回安全结果，外部 PUBLISH 只携带有界 raw JSON/idempotency key。完整校验后仅能在 `application.service.routing` 内部签发 package-private `ValidatedRoutePolicyDocument`，内部 package-private `ActivateRoutePolicyCommand` 的 PUBLISH 只能消费该可信产物，不能消费普通 bundle；ROLLBACK 只携带 version/checksum/idempotency key，并从可信历史精确加载原始 JSON 后重新签发可信产物。
-- `RuntimeSnapshotStore` 只能作为纯 Java 异步端口，正常发布必须原子提交有限历史/LKG/最高水位，回滚不得水位下降且不得从 bundle 反序列化原始 JSON；激活幂等存储必须原子绑定精确操作指纹并设置有限 lease/TTL/条目上限，每次 claim/reclaim 生成新 fencing token，complete/release 必须拒绝旧 token。`ValidatedRoutePolicyDocument` 构造器与签发入口保持 package-private。`ReleaseTarget.versionLabel` 可选，traffic/canary map key 必须等于内部 policyId；没有经批准的内部场景时拒绝 CONNECT/TRACE。
+- T025 只负责 `RoutePolicyPublicationUseCase` 的 PUBLISH/ROLLBACK 应用编排、幂等、完整校验、SemVer admission 结果处理、`GatewayRuntimeSnapshot` 与进程内 `AtomicReference`，测试只使用 fake `RuntimeSnapshotStore`；T028 才实现真实持久化 adapter，负责原子提交、历史/LKG/最高水位、共享单调 revision、retention、损坏检测和重启恢复。不得跨任务搬移职责。
+- `RuntimeSnapshotStore.commitPublication`/`commitRollback` 是各自动作的唯一线性化点，必须返回持久化 revision 与最终 active document；PUBLISH/ROLLBACK 共用一条 revision 序列。`AtomicReference` 只接受 revision 更高的提交结果，不能按 SemVer 阻止显式回滚覆盖，也不能在提交前切换。持久化提交成功后，幂等 complete 失败不得 release；重试必须与持久化提交/活动状态对账恢复或命中同一幂等提交。`RuntimeSnapshotStore` 不得从 bundle 反序列化原始 JSON。
+- 激活幂等存储必须原子绑定精确操作指纹并设置有限 lease/TTL/条目上限，每次 claim/reclaim 生成新 fencing token，complete/release 必须拒绝旧 token。`ValidatedRoutePolicyDocument` 构造器与签发入口保持 package-private。`ReleaseTarget.versionLabel` 可选，traffic/canary map key 必须等于内部 policyId；没有经批准的内部场景时拒绝 CONNECT/TRACE。
 - Draft 2020-12 schema validator 必须显式开启 format assertion；不得把 date-time、URI 等 format 只当注解。
 - `DomainLimits`、领域构造器与 route-policy schema 的资源硬上限必须一致，adapter 不得放宽；审计主体/IP 只能使用版本化 HMAC-SHA-256 伪名值对象；按仓库所有者决定，默认 profile 保持 real-infra 供工作站真实组件开发，普通构建测试必须显式使用 local/test，生产必须显式使用 prod 且不得继承开发值。
 - 对明确指定的多个 task，遵守 tasks.md 的依赖和顺序。
@@ -36,8 +38,9 @@ specs/001-production-grade-gateway/
 
 ## Phase 3 recommended slices
 
-后续会话一次只授权一个切片：T022–T024、T025、T026–T027、T028–T029、
-T030–T032。每片完成并通过 `mvn -B -ntp clean verify` 后停止，不自动进入下一片。
+后续会话一次只授权一个切片：T022–T024、T025（fake store 应用编排）、T026–T027、
+T028（真实持久化 adapter）、T029、T030–T032。每片完成并通过
+`mvn -B -ntp clean verify` 后停止，不自动进入下一片。
 
 ## Current route-policy validation status
 
@@ -46,5 +49,12 @@ T030–T032。每片完成并通过 `mvn -B -ntp clean verify` 后停止，不�
 trailing JSON token；语义收集对错误根值、容器和元素类型只返回稳定排序的 `PolicyViolation`，
 并保持 raw JSON 不进入结果。ObjectMapper 测试注入构造器保持包内可见，不能成为外部安全配置 API。
 
-T025 及后续任务仍未实施；不得在本次证据基础上开始激活、水位、幂等、Nacos、持久化或
-RouteDefinition 工作。
+T017 的 `RuntimeSnapshotStore` 契约已于 2026-08-29 重新打开并完成修正：
+`loadLastKnownGood` 返回 `RevisionedActiveSnapshot`；`commitPublication` 与
+`commitRollback` 都返回 `SnapshotCommitResult`。成功/幂等结果携带持久化 revision 与最终
+active document，幂等命中复用既有 revision；冲突结果不携带 snapshot。该修正只有纯 Java
+`CompletionStage` 端口、不可变结果类型、契约测试和 ArchUnit 证据，没有创建 adapter，
+也没有实施 T025/T028。
+
+T025 及后续任务仍未实施；T025 不得实现真实持久化 adapter，T028 不得重新实现应用编排。
+不得在本次证据基础上开始激活、水位、幂等、Nacos、持久化或 RouteDefinition 工作。

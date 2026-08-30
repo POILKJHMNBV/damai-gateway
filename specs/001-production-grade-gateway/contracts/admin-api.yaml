@@ -138,11 +138,17 @@ components:
   schemas:
     GatewayStatus:
       type: object
-      required: [status, policyVersion, policyChecksum, startedAt]
+      description: The reported in-process policy is derived from the durable active document and only advances when the shared persistent revision increases.
+      required: [status, policyVersion, policyChecksum, policyRevision, startedAt]
       properties:
         status: { type: string, enum: [UP, DEGRADED, DOWN] }
         policyVersion: { type: string }
         policyChecksum: { type: string }
+        policyRevision:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Shared monotonically increasing durable revision used by both PUBLISH and ROLLBACK; it, not SemVer, orders in-process replacement.
         startedAt: { type: string, format: date-time }
         lastRefreshAt: { type: string, format: date-time }
         lastRefreshFailureCode: { type: string }
@@ -225,7 +231,7 @@ components:
     ActivationOperation:
       type: object
       additionalProperties: false
-      description: Bounded durable operation state. Defaults are a 10 minute in-progress lease, 24 hour completed TTL, and 10000 records. Capacity exhaustion rejects new operations instead of evicting in-progress records. A restart restores unexpired terminal records and reconciles nonterminal records with durable idempotency results; an unresolved expired lease completes as SOURCE_UNAVAILABLE with OPERATION_INTERRUPTED without replaying activation.
+      description: Bounded durable operation state. RuntimeSnapshotStore atomic commit is the sole linearization point and returns the shared persistent revision plus the final active document. Defaults are a 10 minute in-progress lease, 24 hour completed TTL, and 10000 records. Capacity exhaustion rejects new operations instead of evicting in-progress records. A restart restores unexpired terminal records and reconciles nonterminal records with durable idempotency and active snapshot state; once a snapshot commit succeeds, an idempotency completion failure must never release the claim. An unresolved expired lease completes as SOURCE_UNAVAILABLE with OPERATION_INTERRUPTED without replaying activation.
       required: [operationId, status, acceptedAt, updatedAt, expiresAt]
       properties:
         operationId: { type: string, format: uuid }
@@ -235,6 +241,11 @@ components:
           enum: [ACTIVATED, ROLLED_BACK, UNCHANGED, REJECTED, CONFLICT, SOURCE_UNAVAILABLE]
         version: { type: string }
         checksum: { type: string, pattern: '^[a-f0-9]{64}$' }
+        revision:
+          type: integer
+          format: int64
+          minimum: 1
+          description: Durable revision of the final active document. PUBLISH and ROLLBACK share one monotonic sequence.
         decisionCode: { type: string }
         acceptedAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
@@ -262,4 +273,4 @@ components:
             properties:
               outcome: { enum: [ACTIVATED, ROLLED_BACK, UNCHANGED] }
           then:
-            required: [version, checksum]
+            required: [version, checksum, revision]

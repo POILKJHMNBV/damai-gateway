@@ -141,8 +141,10 @@ Filter 顺序必须用常量和架构测试固定：
 - 外部 JSON contract 与领域模型一一对应：JSON 的 `*Millis` 映射为领域 `Duration`；`LegacyCompatibility` 只承载 `legacyErrorEnvelope`、`legacyIdentityHeaders`、`forceHttp200Errors`，加密只从 `SecurityPolicy` 的 request/response 两个方向读取。
 - 公开校验入站端口接收有界原始 JSON 候选并只返回安全 `ValidationResult`；外部发布入站端口同样接收 raw JSON 与幂等键。`application.service.routing` 内部完整执行 schema、语义和 JCS/checksum 校验并按 path/code/message 收集全部违规；无违规时才在同包签发 package-private `ValidatedRoutePolicyDocument` 并创建 package-private 激活命令。公开端口不得暴露或接受可信文档、普通 `RoutePolicyBundle` 或内部激活命令。
 - checksum 使用去除顶层 checksum 后的 RFC 8785/JCS UTF-8 canonical JSON；不物化 schema 默认值，数组顺序保留，摘要为小写 SHA-256。
-- 版本使用 SemVer 2.0.0 precedence；正常发布必须高于历史最高 precedence，precedence 相等（含仅 build metadata 不同）时只有同 checksum 才幂等；回滚必须显式指定匹配的 last-known-good 快照且不降低历史版本水位。
-- 校验成功后构造不可变 `GatewayRuntimeSnapshot`，使用 `AtomicReference` 原子切换。
+- 版本使用 SemVer 2.0.0 precedence；T025 在应用编排中处理 admission 结果：正常发布必须高于持久化历史最高 precedence，precedence 相等（含仅 build metadata 不同）时只有同 checksum 才幂等；回滚必须显式指定匹配的可信历史快照且不降低历史版本水位。
+- T025 负责 `RoutePolicyPublicationUseCase` 的 PUBLISH/ROLLBACK 编排、幂等、完整校验、SemVer admission、`GatewayRuntimeSnapshot` 与进程内 `AtomicReference`；其测试只使用 fake `RuntimeSnapshotStore`。T028 才提供真实持久化 adapter，并负责原子提交、历史/LKG/最高水位、单调 revision、retention、损坏检测和重启恢复。
+- `RuntimeSnapshotStore.commitPublication`/`commitRollback` 的原子提交是唯一线性化点，二者返回持久化 revision 和最终 active document，并共用同一单调 revision。应用层只能从该提交结果构造不可变 `GatewayRuntimeSnapshot`；`AtomicReference` 仅接受 revision 严格更高的候选，不按 SemVer 判定回滚覆盖，也不在提交前切换。
+- 若持久化提交成功而幂等 `complete` 失败，应用服务不得 `release` claim；重试必须与持久化提交/活动状态对账后恢复，或命中同一幂等提交结果。只有提交前且无持久化副作用的瞬时失败才可安全释放。
 - 每个请求在开始时固定 snapshot version，避免处理中途策略变化。
 - 保存最近有效快照到本地文件，带 checksum；启动时 Nacos 不可用可加载快照。
 - Discovery Locator 默认关闭；路由只来自已验证 bundle。
@@ -160,7 +162,9 @@ prerelease 标识（例如 `01`）拒绝；checksum 只能是输入本身的小�
 
 `RuntimeSnapshotStore` 仅定义纯 Java `CompletionStage` 端口：加载 LKG、按
 version+checksum 精确加载保留原貌的历史 JSON、以单一原子操作提交有限历史/LKG/
-最高水位，以及提交不降低水位的显式回滚；它不接收或反序列化 `RoutePolicyBundle`。
+最高水位/活动指针，以及提交不降低水位的显式回滚；它不接收或反序列化
+`RoutePolicyBundle`。PUBLISH/ROLLBACK 共用持久化单调 revision；两个提交都返回 revision
+与最终 active document，成为唯一线性化点。
 `PolicyActivationIdempotencyStore` 原子绑定幂等键与精确请求指纹，表达并发 claim、
 完成重放、载荷冲突与仅限无副作用失败的安全释放，并以有限租约、TTL 和条目上限约束
 状态。每次 claim/reclaim 返回新的 fencing token，complete/release 必须同时匹配键、
@@ -173,9 +177,11 @@ spec 表、`DomainLimits` 和 schema 三方对齐。本阶段不实现任何 ada
 ### 6.2 Phase 3 implementation slices
 
 Phase 3 按可独立验证的依赖切片推进，不跨片顺手实现：T022–T024 完成 schema format
-assertion、raw JSON 映射/语义和 JCS checksum；T025 完成 SemVer admission、带 fencing
-token 的幂等激活与单请求固定不可变快照；T026–T027 接入 Nacos 和本地来源并统一进入
-raw validation pipeline；T028–T029 完成原始快照原子持久化、LKG/回滚/水位和失败审计；
+assertion、raw JSON 映射/语义和 JCS checksum；T025 使用 fake store 完成 PUBLISH/ROLLBACK
+应用编排、SemVer admission、带 fencing token 的幂等、提交结果处理、revision 门控的进程内
+不可变快照；T026–T027 接入 Nacos 和本地来源并统一进入 raw validation pipeline；T028
+只实现真实 `RuntimeSnapshotStore` adapter 的原子持久化、共享 revision、历史/LKG/水位、
+retention、损坏检测和重启恢复，T029 完成失败审计；
 T030–T032 最后生成显式 RouteDefinition、提供旧路径配置示例并完成 Phase 3 集成测试。
 每片均以 `mvn -B -ntp clean verify` 通过为停止条件。
 

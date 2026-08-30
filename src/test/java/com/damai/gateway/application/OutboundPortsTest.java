@@ -13,7 +13,10 @@ import com.damai.gateway.application.port.out.ActivationIdempotencyPolicy;
 import com.damai.gateway.application.port.out.ActivationIdempotencyKey;
 import com.damai.gateway.application.port.out.ActivationOperationFingerprint;
 import com.damai.gateway.application.port.out.PolicyActivationIdempotencyStore;
+import com.damai.gateway.application.port.out.RevisionedActiveSnapshot;
 import com.damai.gateway.application.port.out.RuntimeSnapshotStore;
+import com.damai.gateway.application.port.out.SnapshotCommitOutcome;
+import com.damai.gateway.application.port.out.SnapshotCommitResult;
 import com.damai.gateway.application.port.out.StoredActivationResult;
 import com.damai.gateway.application.port.out.StoredRoutePolicyDocument;
 
@@ -52,11 +55,42 @@ class OutboundPortsTest {
 
     @Test
     void runtimeSnapshotPortPreservesRawDocumentsAndUsesAtomicCommits() throws Exception {
-        assertStage("loadLastKnownGood");
+        assertStagePayload(
+                "loadLastKnownGood",
+                "java.util.Optional<com.damai.gateway.application.port.out.RevisionedActiveSnapshot>");
         assertStage("loadHistoricalSnapshot", String.class, String.class);
-        assertStage("commitPublication", StoredRoutePolicyDocument.class, int.class);
-        assertStage("commitRollback", StoredRoutePolicyDocument.class);
+        assertStagePayload(
+                "commitPublication",
+                SnapshotCommitResult.class.getName(),
+                StoredRoutePolicyDocument.class,
+                int.class);
+        assertStagePayload(
+                "commitRollback", SnapshotCommitResult.class.getName(), StoredRoutePolicyDocument.class);
         assertStage("loadHighestAcceptedVersion");
+    }
+
+    @Test
+    void snapshotCommitResultCarriesRevisionedActiveStateWithoutAmbiguousConflictPayload() {
+        StoredRoutePolicyDocument document =
+                new StoredRoutePolicyDocument("1.0.0", "a".repeat(64), "{}");
+        RevisionedActiveSnapshot activeSnapshot = new RevisionedActiveSnapshot(17, document);
+
+        SnapshotCommitResult committed = SnapshotCommitResult.committed(activeSnapshot);
+        SnapshotCommitResult idempotent = SnapshotCommitResult.idempotent(activeSnapshot);
+        SnapshotCommitResult conflict = SnapshotCommitResult.conflict();
+
+        assertEquals(SnapshotCommitOutcome.COMMITTED, committed.outcome());
+        assertEquals(activeSnapshot, committed.activeSnapshot().orElseThrow());
+        assertEquals(SnapshotCommitOutcome.IDEMPOTENT, idempotent.outcome());
+        assertEquals(17, idempotent.activeSnapshot().orElseThrow().revision());
+        assertEquals(SnapshotCommitOutcome.CONFLICT, conflict.outcome());
+        assertEquals(Optional.empty(), conflict.activeSnapshot());
+        assertThrows(IllegalArgumentException.class, () -> new RevisionedActiveSnapshot(0, document));
+        assertThrows(IllegalArgumentException.class, () -> new RevisionedActiveSnapshot(1, null));
+        assertThrows(IllegalArgumentException.class,
+                () -> new SnapshotCommitResult(SnapshotCommitOutcome.COMMITTED, Optional.empty()));
+        assertThrows(IllegalArgumentException.class,
+                () -> new SnapshotCommitResult(SnapshotCommitOutcome.CONFLICT, Optional.of(activeSnapshot)));
     }
 
     @Test
@@ -156,6 +190,16 @@ class OutboundPortsTest {
     private static void assertStage(String name, Class<?>... parameterTypes) throws Exception {
         java.lang.reflect.Method method = RuntimeSnapshotStore.class.getMethod(name, parameterTypes);
         org.junit.jupiter.api.Assertions.assertEquals(CompletionStage.class, method.getReturnType());
+    }
+
+    /** 进一步固定异步端口的载荷类型，防止 revision 或最终活动文档再次从契约中丢失。 */
+    private static void assertStagePayload(
+            String name, String expectedPayloadType, Class<?>... parameterTypes) throws Exception {
+        java.lang.reflect.Method method = RuntimeSnapshotStore.class.getMethod(name, parameterTypes);
+        org.junit.jupiter.api.Assertions.assertEquals(CompletionStage.class, method.getReturnType());
+        java.lang.reflect.ParameterizedType stageType =
+                (java.lang.reflect.ParameterizedType) method.getGenericReturnType();
+        assertEquals(expectedPayloadType, stageType.getActualTypeArguments()[0].getTypeName());
     }
 
     /** 幂等端口也必须只通过异步完成信号暴露状态。 */

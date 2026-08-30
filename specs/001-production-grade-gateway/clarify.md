@@ -49,6 +49,9 @@
 | CL-058 | 普通启动默认连接真实基础设施吗？ | 是。仓库所有者要求 `application.yml` 默认 `real-infra`，方便工作站直接使用本地虚拟机 Nacos、Redis、Kafka；普通构建测试必须显式使用 `local`/`test`，生产必须显式使用 `prod` 且不得继承开发值。 | 兼顾真实组件开发效率、构建可重复性和生产配置隔离。 |
 | CL-059 | 策略数值只校验下限吗？ | 否。`DomainLimits`、领域构造器和 schema 使用同一硬上限：路由/每类策略 1,000，paths 16，小集合 64，quota windows 8，白名单 10,000，request/transform body 1 GiB/16 MiB，连接/响应超时 30 秒/5 分钟，retry 3 次/5 秒退避/30 秒预算，令牌或配额、本地并发/队列等均按 spec 表约束。 | 防止合法格式的极端配置造成内存、等待、重试或状态空间失控。 |
 | CL-060 | 审计主体和客户端地址如何脱敏？ | 只能使用带 keyVersion 的 HMAC-SHA-256 伪名值对象；摘要为小写 64 位十六进制，诊断文本不得输出版本或摘要，任意 String/明文不得进入事件字段。 | 普通 SHA-256 对低熵标识可被字典反查，类型边界必须阻止误传明文。 |
+| CL-061 | T025 与 T028 如何划分职责？ | T025 只负责 `RoutePolicyPublicationUseCase` 的 PUBLISH/ROLLBACK 应用编排、幂等、完整校验、SemVer admission 结果处理、`GatewayRuntimeSnapshot` 和进程内 `AtomicReference`，并使用 fake `RuntimeSnapshotStore` 测试；T028 才实现真实持久化 adapter，独占原子提交、历史/LKG/最高水位、retention、损坏检测和重启恢复。 | 防止应用编排任务提前实现基础设施细节，也避免持久化任务重新实现发布规则。 |
+| CL-062 | 发布与回滚在哪里完成线性化和运行时切换？ | `RuntimeSnapshotStore.commitPublication`/`commitRollback` 的原子提交是各自动作唯一线性化点，必须返回持久化单调 revision 与提交后最终 active document；PUBLISH/ROLLBACK 共用同一 revision。`AtomicReference` 只接受 revision 更高的提交结果，不按 SemVer 决定回滚覆盖。 | 持久化顺序成为跨并发和重启的一致事实，回滚旧 SemVer 仍能以更新 revision 安全生效。 |
+| CL-063 | 持久化成功但幂等 complete 失败时能否 release？ | 不能。只有持久化提交前的无副作用瞬时失败可 release；提交成功后必须保留 claim，重试通过持久化提交/活动状态对账恢复，或命中同一幂等提交结果。 | 防止已生效发布被释放后再次执行，造成双重提交或错误覆盖。 |
 
 ## 4. Authentication and trust decisions
 

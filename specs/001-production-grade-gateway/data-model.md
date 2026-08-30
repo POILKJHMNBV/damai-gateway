@@ -216,9 +216,26 @@ The external management request for `PUBLISH` carries a bounded raw JSON candida
 
 `StoredRoutePolicyDocument` 保存严格 version、checksum 和未经反向序列化改写的原始
 UTF-8 JSON，并执行与入站候选一致的 1 MiB 上限。`RuntimeSnapshotStore` 的纯 Java
-异步端口提供 LKG/精确历史读取、正常发布的单一原子提交（有限历史 + LKG + 最高水位）
-以及不降低水位的原子回滚提交，禁止用三个可部分成功的 save 调用模拟事务；该存储
-文档不含 `RoutePolicyBundle`，回滚不得从 bundle 反序列化恢复原始 JSON。
+异步端口提供 LKG/精确历史读取、正常发布的单一原子提交（有限历史、LKG、最高水位和
+活动指针）以及不降低水位的原子回滚提交，禁止用多个可部分成功的 save 调用模拟事务；
+该存储文档不含 `RoutePolicyBundle`，回滚不得从 bundle 反序列化恢复原始 JSON。
+
+`RevisionedActiveSnapshot` 将持久化单调正整数 `revision` 与原子提交后最终确认的
+`StoredRoutePolicyDocument` 绑定；PUBLISH/ROLLBACK 共享同一 revision 序列，每次改变
+active document 的成功提交严格递增，幂等命中复用既有 revision。
+
+`SnapshotCommitResult` 是 PUBLISH/ROLLBACK 共用的提交结果，包含稳定 `outcome` 与可选
+`RevisionedActiveSnapshot`。committed、idempotent/unchanged 必须携带存储最终确认的活动
+快照；conflict 必须为空，禁止把未提交候选或其他 snapshot 暴露成提交事实。
+
+`commitPublication` 和 `commitRollback` 均返回 `SnapshotCommitResult`。这两个原子提交是
+PUBLISH/ROLLBACK 的唯一线性化点；T025 不得先更新内存再持久化，T028 的 adapter 不得在
+提交之外另设可见生效点。
+
+`GatewayRuntimeSnapshot` 是 T025 构造的进程内不可变读模型，包含已验证 bundle、持久化
+`revision` 以及安全 version/checksum 元数据。`AtomicReference<GatewayRuntimeSnapshot>`
+仅在候选 revision 严格高于当前 revision 时 compare-and-set；SemVer 只用于正常发布准入，
+不能用于判断显式回滚是否覆盖当前快照。
 
 `PolicyActivationIdempotencyStore` 原子绑定 8～128 字符幂等键与“模式 + 精确载荷”
 指纹。并发 claim 必须只有一个 `CLAIMED` owner；其余同指纹调用先为 `IN_PROGRESS`，
@@ -226,7 +243,9 @@ UTF-8 JSON，并执行与入站候选一致的 1 MiB 上限。`RuntimeSnapshotSt
 终态 TTL 和最大条目数由 `ActivationIdempotencyPolicy` 约束为有限正值和硬上限；终态
 在重启后可按 TTL 恢复。每次 claim 或租约到期后的 reclaim 都生成新的
 `ActivationClaimToken`；complete/release 必须以键、指纹和 token 做原子 compare-and-set，
-旧 token 不能完成或释放新 owner。只有尚未产生持久化副作用的瞬时失败可以释放 claim。
+旧 token 不能完成或释放新 owner。只有存储原子提交尚未成功且未产生持久化副作用的瞬时
+失败可以释放 claim；提交成功后即使 `complete` 失败也不得 release，重试必须对账
+`SnapshotCommitResult`/当前持久化活动状态并安全补全幂等终态，或返回同一提交结果。
 
 ## 9. Error model
 
