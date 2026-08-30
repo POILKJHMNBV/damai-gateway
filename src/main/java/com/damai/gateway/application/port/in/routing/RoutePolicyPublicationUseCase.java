@@ -13,15 +13,15 @@ public interface RoutePolicyPublicationUseCase {
      * 异步发布原始策略候选。
      *
      * @param command 原始候选与幂等键
-     * @return 发布结果；外部存储失败以异常完成
+     * @return 显式区分处理中与已完成的发布执行结果；外部存储失败以异常完成
      */
-    CompletionStage<RoutePolicyActivationResult> publish(PublishRoutePolicyCommand command);
+    CompletionStage<RoutePolicyPublicationResult> publish(PublishRoutePolicyCommand command);
 
     /**
      * 异步回滚到精确历史快照。
      *
      * @param command 目标版本、校验和与幂等键
-     * @return 回滚结果；外部存储失败以异常完成
+     * @return 显式区分处理中与已完成的回滚执行结果；外部存储失败以异常完成
      */
-    CompletionStage<RoutePolicyActivationResult> rollback(RollbackRoutePolicyCommand command);
+    CompletionStage<RoutePolicyPublicationResult> rollback(RollbackRoutePolicyCommand command);
 }

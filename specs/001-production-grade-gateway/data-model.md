@@ -221,8 +221,9 @@ UTF-8 JSON，并执行与入站候选一致的 1 MiB 上限。`RuntimeSnapshotSt
 该存储文档不含 `RoutePolicyBundle`，回滚不得从 bundle 反序列化恢复原始 JSON。
 
 `RevisionedActiveSnapshot` 将持久化单调正整数 `revision` 与原子提交后最终确认的
-`StoredRoutePolicyDocument` 绑定；PUBLISH/ROLLBACK 共享同一 revision 序列，每次改变
-active document 的成功提交严格递增，幂等命中复用既有 revision。
+`StoredRoutePolicyDocument`、持久化 `committedAt` 绑定；PUBLISH/ROLLBACK 共享同一
+revision 序列，每次改变 active document 的成功提交严格递增，幂等命中复用既有 revision
+和 committedAt。时间必须来自持久化提交事实，不得由应用层补造。
 
 `SnapshotCommitResult` 是 PUBLISH/ROLLBACK 共用的提交结果，包含稳定 `outcome` 与可选
 `RevisionedActiveSnapshot`。committed、idempotent/unchanged 必须携带存储最终确认的活动
@@ -232,10 +233,33 @@ active document 的成功提交严格递增，幂等命中复用既有 revision�
 PUBLISH/ROLLBACK 的唯一线性化点；T025 不得先更新内存再持久化，T028 的 adapter 不得在
 提交之外另设可见生效点。
 
-`GatewayRuntimeSnapshot` 是 T025 构造的进程内不可变读模型，包含已验证 bundle、持久化
-`revision` 以及安全 version/checksum 元数据。`AtomicReference<GatewayRuntimeSnapshot>`
-仅在候选 revision 严格高于当前 revision 时 compare-and-set；SemVer 只用于正常发布准入，
-不能用于判断显式回滚是否覆盖当前快照。
+`ActivationCommitReference` 是与 idempotency key、operation fingerprint 分离的有界不透明
+标识，不编码 version、checksum、revision 或存储位置。调用方只把它作为 commit receipt 的
+精确查找键，不得解析或据其推断状态。
+
+`SnapshotCommitReceipt` 由 `RuntimeSnapshotStore` 在快照原子提交的同一持久化事务中写入，
+包含 `operationReference`、原 `SnapshotCommitOutcome`、`revision`、最终
+`StoredRoutePolicyDocument` 与持久化 `committedAt`。成功提交和幂等命中保存 receipt；冲突
+不携带 snapshot 且不得伪造 receipt。后续提交推进 active 后，仍可按 operation reference
+恢复原提交结果。receipt TTL 不得短于 `ActivationIdempotencyPolicy.completedTtl`，并受有限
+正最大条目数约束；容量回收不得删除仍受未过期完成记录引用的 receipt。
+
+`RoutePolicyPublicationResult` 是 `RoutePolicyPublicationUseCase` 的判别返回值：
+
+- `status=IN_PROGRESS`：不含 `ActivationOutcome`、terminal result、revision 或 `completedAt`；
+- `status=COMPLETED`：包含且只包含一个终态 `RoutePolicyActivationResult`。
+
+不得用 `UNCHANGED`、`SOURCE_UNAVAILABLE` 或任意伪造 `completedAt` 表示处理中。
+`RoutePolicyActivationResult` 的 `ACTIVATED`、`ROLLED_BACK`、`UNCHANGED` 必须携带持久化
+revision；其他终态不得伪造 revision。
+
+`GatewayRuntimeSnapshot` 位于 application model 边界，是 T025 构造的进程内不可变读模型，
+包含已验证 bundle、持久化 `revision`、`committedAt` 以及安全 version/checksum 元数据；它
+不得进入 domain。只读 `GatewayRuntimeSnapshotQuery` 返回 `Optional<GatewayRuntimeSnapshot>`，
+未初始化时为 empty，禁止制造默认策略。`AtomicReference<GatewayRuntimeSnapshot>` 仅在候选
+revision 严格高于当前 revision 时 compare-and-set；SemVer 只用于正常发布准入，不能用于
+判断显式回滚是否覆盖当前快照。请求调用方在请求开始时只查询一次，并以同一 snapshot 对象
+贯穿请求；不得在路由、鉴权或治理阶段再次读取 `AtomicReference`。
 
 `PolicyActivationIdempotencyStore` 原子绑定 8～128 字符幂等键与“模式 + 精确载荷”
 指纹。并发 claim 必须只有一个 `CLAIMED` owner；其余同指纹调用先为 `IN_PROGRESS`，
@@ -246,6 +270,13 @@ PUBLISH/ROLLBACK 的唯一线性化点；T025 不得先更新内存再持久化�
 旧 token 不能完成或释放新 owner。只有存储原子提交尚未成功且未产生持久化副作用的瞬时
 失败可以释放 claim；提交成功后即使 `complete` 失败也不得 release，重试必须对账
 `SnapshotCommitResult`/当前持久化活动状态并安全补全幂等终态，或返回同一提交结果。
+
+`StoredActivationResult` 对 `ACTIVATED`、`ROLLED_BACK`、`UNCHANGED` 保存与 commit receipt
+一致的 revision；完成重放必须保持 outcome、version、checksum、revision、decisionCode 和
+`completedAt` 不变。operation fingerprint 的预映像使用确定性 V1 字节帧：固定 domain 后，
+每个字段为 4-byte unsigned big-endian 长度与字段原始字节。PUBLISH 字段为模式和精确 raw
+UTF-8 JSON；ROLLBACK 字段为模式、严格 SemVer version 与 lowercase checksum；对完整帧
+计算 SHA-256，禁止无长度边界的字符串拼接。
 
 ## 9. Error model
 

@@ -1,5 +1,7 @@
 package com.damai.gateway.application.port.out;
 
+import java.time.Instant;
+
 /**
  * 持久化层确认的活动策略快照；把全局提交顺序与最终活动文档绑定为一个不可分割的值。
  *
@@ -8,16 +10,20 @@ package com.damai.gateway.application.port.out;
  *
  * @param revision 持久化提交序号，必须为正数；幂等提交复用既有序号
  * @param activeDocument 原子提交完成后存储实际确认的最终活动文档
+ * @param committedAt 持久化层确认该 revision 的提交时间，幂等命中必须复用原值
  */
-public record RevisionedActiveSnapshot(long revision, StoredRoutePolicyDocument activeDocument) {
+public record RevisionedActiveSnapshot(
+        long revision,
+        StoredRoutePolicyDocument activeDocument,
+        Instant committedAt) {
 
     /** 创建带持久化顺序的活动快照，并拒绝未分配或无文档的状态。 */
     public RevisionedActiveSnapshot {
         if (revision <= 0) {
             throw new IllegalArgumentException("revision must be positive");
         }
-        if (activeDocument == null) {
-            throw new IllegalArgumentException("activeDocument must not be null");
+        if (activeDocument == null || committedAt == null) {
+            throw new IllegalArgumentException("activeDocument and committedAt must not be null");
         }
     }
 }

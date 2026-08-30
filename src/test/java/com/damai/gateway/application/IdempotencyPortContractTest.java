@@ -43,7 +43,8 @@ class IdempotencyPortContractTest {
         assertEquals(ActivationClaimStatus.IN_PROGRESS, inProgress.status());
 
         StoredActivationResult result = new StoredActivationResult(
-                "ACTIVATED", "1.0.0", "c".repeat(64), "POLICY_ACTIVATED", Instant.parse("2026-08-28T00:00:00Z"));
+                "ACTIVATED", "1.0.0", "c".repeat(64), Optional.of(1L), "POLICY_ACTIVATED",
+                Instant.parse("2026-08-28T00:00:00Z"));
         store.complete(KEY, FINGERPRINT, first.claimToken().orElseThrow(), result, POLICY)
                 .toCompletableFuture().getNow(null);
 
@@ -78,7 +79,8 @@ class IdempotencyPortContractTest {
         ActivationClaimToken staleToken = first.claimToken().orElseThrow();
         ActivationClaimToken currentToken = store.expireAndReclaim(KEY, FINGERPRINT);
         StoredActivationResult result = new StoredActivationResult(
-                "ACTIVATED", "1.0.0", "c".repeat(64), "POLICY_ACTIVATED", Instant.parse("2026-08-28T00:00:00Z"));
+                "ACTIVATED", "1.0.0", "c".repeat(64), Optional.of(1L), "POLICY_ACTIVATED",
+                Instant.parse("2026-08-28T00:00:00Z"));
 
         assertThrows(IllegalStateException.class, () -> store.complete(
                 KEY, FINGERPRINT, staleToken, result, POLICY));

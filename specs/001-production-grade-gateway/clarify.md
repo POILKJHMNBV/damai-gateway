@@ -52,6 +52,14 @@
 | CL-061 | T025 与 T028 如何划分职责？ | T025 只负责 `RoutePolicyPublicationUseCase` 的 PUBLISH/ROLLBACK 应用编排、幂等、完整校验、SemVer admission 结果处理、`GatewayRuntimeSnapshot` 和进程内 `AtomicReference`，并使用 fake `RuntimeSnapshotStore` 测试；T028 才实现真实持久化 adapter，独占原子提交、历史/LKG/最高水位、retention、损坏检测和重启恢复。 | 防止应用编排任务提前实现基础设施细节，也避免持久化任务重新实现发布规则。 |
 | CL-062 | 发布与回滚在哪里完成线性化和运行时切换？ | `RuntimeSnapshotStore.commitPublication`/`commitRollback` 的原子提交是各自动作唯一线性化点，必须返回持久化单调 revision 与提交后最终 active document；PUBLISH/ROLLBACK 共用同一 revision。`AtomicReference` 只接受 revision 更高的提交结果，不按 SemVer 决定回滚覆盖。 | 持久化顺序成为跨并发和重启的一致事实，回滚旧 SemVer 仍能以更新 revision 安全生效。 |
 | CL-063 | 持久化成功但幂等 complete 失败时能否 release？ | 不能。只有持久化提交前的无副作用瞬时失败可 release；提交成功后必须保留 claim，重试通过持久化提交/活动状态对账恢复，或命中同一幂等提交结果。 | 防止已生效发布被释放后再次执行，造成双重提交或错误覆盖。 |
+| CL-064 | 发布用例如何表达处理中？ | 返回契约使用独立 operation status 区分 `IN_PROGRESS` 与 `COMPLETED`；处理中不携带 outcome、revision 或 `completedAt`，不得借用 `UNCHANGED`、`SOURCE_UNAVAILABLE` 或伪造完成时间。 | 防止调用方把尚未完成的操作缓存或审计为终态。 |
+| CL-065 | 哪些结果必须携带 revision？ | `ACTIVATED`、`ROLLED_BACK`、`UNCHANGED` 等成功终态必须携带持久化 revision；`StoredActivationResult` 保存同一 revision，完成重放必须返回一致结果。 | 让内存切换、管理响应和幂等重放引用同一个持久化提交事实。 |
+| CL-066 | 提交后如何在 active 已推进时恢复原操作？ | `RuntimeSnapshotStore` 在快照原子提交同一事务内保存 commit receipt；receipt 以独立不透明 `ActivationCommitReference` 索引并保存原 outcome、revision、最终 document 与持久化 `committedAt`。 | 仅查看当前 active 无法证明较早操作的真实提交结果。 |
+| CL-067 | commit receipt 如何保留？ | receipt TTL 不得短于 activation completed TTL，并设置有限正最大条目数；容量策略不得删除仍受未过期完成记录引用的 receipt，也不得形成无界状态。 | 保证幂等完成记录有效期内可恢复，同时控制持久化容量。 |
+| CL-068 | 激活操作指纹如何编码？ | 使用固定 V1 domain；每个字段按 4-byte unsigned big-endian 长度前缀加精确字节编码后整体 SHA-256。PUBLISH 编码模式与原始 UTF-8 JSON；ROLLBACK 编码模式、严格 version 与 lowercase checksum；禁止直接字符串拼接。 | 域分隔与长度边界消除不同字段组合产生同一字节串的歧义。 |
+| CL-069 | GatewayRuntimeSnapshot 属于哪一层？ | 位于 application model 边界；只读查询端口返回 `Optional<GatewayRuntimeSnapshot>`，未初始化返回 empty，不制造默认策略。 | 保持 domain 纯净，并让启动未就绪状态显式可见。 |
+| CL-070 | 请求应读取几次运行时快照？ | 请求开始时只读取一次 snapshot 对象，并通过请求作用域上下文贯穿全请求；不得在同一请求中反复读取 `AtomicReference`。 | 防止一次请求混用不同 revision 的路由和安全策略。 |
+| CL-071 | revisioned snapshot 与 receipt 的时间来自哪里？ | `RevisionedActiveSnapshot` 和 commit receipt 都保存持久化 `committedAt`；该时间由原子提交事实产生，应用层不得用当前时间补造。 | 恢复、审计和幂等重放必须使用同一可信提交时间。 |
 
 ## 4. Authentication and trust decisions
 

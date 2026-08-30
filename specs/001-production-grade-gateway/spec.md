@@ -11,6 +11,10 @@
 
 - Q: T025 与 T028 如何划分发布、回滚、运行时切换和持久化职责？ → A: T025 负责 `RoutePolicyPublicationUseCase` 的 PUBLISH/ROLLBACK 应用编排、幂等、校验、SemVer admission 结果处理、`GatewayRuntimeSnapshot` 与进程内 `AtomicReference`，并只用 fake `RuntimeSnapshotStore` 测试；T028 独占真实 `RuntimeSnapshotStore` 持久化 adapter、原子提交、历史/LKG/最高水位、共享单调 revision、retention、损坏检测和重启恢复。持久化原子提交是两种动作的唯一线性化点，提交结果必须返回持久化 revision 与最终 active document；进程内快照只接受更高 revision。提交成功后幂等 `complete` 失败不得 `release`，重试必须恢复或命中已提交结果。
 
+### Session 2026-08-30
+
+- Q: T025 实施前，处理中状态、成功 revision、提交恢复凭据、操作指纹和请求快照读取还必须满足哪些契约？ → A: `RoutePolicyPublicationUseCase` 必须以独立状态区分 `IN_PROGRESS` 与终态，处理中不得伪造终态 outcome 或 `completedAt`；成功终态及幂等完成记录必须携带持久化 revision。`RuntimeSnapshotStore` 必须在快照提交事务内保存带不透明 `ActivationCommitReference` 的有界 commit receipt，以恢复原 outcome、revision、document 与 `committedAt`；receipt TTL 不短于 activation completed TTL。操作指纹使用 V1 域分隔、长度前缀的确定性字节帧。`GatewayRuntimeSnapshot` 属于 application model，只读查询返回 `Optional`；请求开始只读一次并贯穿全请求。revisioned snapshot 与 receipt 都携带持久化 `committedAt`。
+
 ## 1. Scope
 
 ### 1.1 In scope
@@ -144,6 +148,12 @@
 - 已接受快照必须保留未经反向序列化改写的原始 JSON。`RuntimeSnapshotStore.commitPublication` 与 `commitRollback` 的原子提交分别是 PUBLISH 与 ROLLBACK 的唯一线性化点；正常发布必须在一次提交中更新有限历史、last-known-good、最高版本水位和活动指针，显式回滚只更新 last-known-good/活动指针且绝不降低最高版本水位。两种提交必须返回持久化单调 `revision` 与提交后最终 active document；PUBLISH 和 ROLLBACK 共用同一条 revision 序列。
 - 进程内 `AtomicReference<GatewayRuntimeSnapshot>` 只能用提交结果中的最终 active document 构造候选快照，并且只在持久化 `revision` 严格高于当前 revision 时替换；不得按 SemVer 判断回滚能否覆盖，也不得在存储提交前切换。
 - 激活幂等键必须与动作及精确载荷指纹原子绑定：同键同指纹在处理中返回处理中状态，完成后返回先前结果；同键不同指纹返回冲突。每次首次 claim 或租约到期后的重新 claim 都必须获得新的不透明 fencing token；`complete`/`release` 必须原子比较键、指纹和 token，旧 owner 即使稍后恢复也不能结束或释放新 owner 的租约。处理中租约、完成记录 TTL 和最大条目数均必须为有限正值。只有存储提交尚未成功的瞬时失败才可 `release`；一旦原子提交成功，即使幂等 `complete` 失败也不得 `release`，重试必须通过持久化提交/活动状态对账安全恢复，或命中同一幂等提交结果。
+- `RoutePolicyPublicationUseCase` 的返回契约必须以独立 operation status 区分 `IN_PROGRESS` 与 `COMPLETED`。`IN_PROGRESS` 不得携带 `ActivationOutcome`、revision 或 `completedAt`，不得用 `UNCHANGED`、`SOURCE_UNAVAILABLE` 或伪造完成时间冒充处理中；只有 `COMPLETED` 才携带终态结果。
+- `ACTIVATED`、`ROLLED_BACK`、`UNCHANGED` 等成功终态必须携带持久化 revision；幂等存储的 `StoredActivationResult` 对这些终态也必须保存同一 revision，完成重放不得改变 outcome、version、checksum、revision、decisionCode 或完成时间。
+- `RuntimeSnapshotStore` 必须在活动快照原子提交的同一持久化事务内保存有界 commit receipt。receipt 使用与幂等键、请求指纹分离的不透明 `ActivationCommitReference`，并保存原提交的 outcome、revision、最终 `StoredRoutePolicyDocument` 和持久化 `committedAt`；即使活动快照已被后续提交推进，仍必须能按该 reference 恢复原提交事实。`RevisionedActiveSnapshot` 同样必须携带该持久化 `committedAt`，不得由应用层伪造。
+- commit receipt 的 retention/TTL 不得短于 activation completed TTL，且必须有有限正最大条目数；容量耗尽不得静默形成无界状态或删除仍受完成记录引用的 receipt。
+- 激活操作指纹的输入为版本化、域分隔且带长度前缀的确定性字节帧：固定 V1 domain 后，每个字段均以 4-byte unsigned big-endian 长度加精确字节编码。PUBLISH 字段为模式与未经改写的原始 UTF-8 JSON；ROLLBACK 字段为模式、严格 SemVer version 与 lowercase checksum。对整帧计算 SHA-256；禁止无长度边界的字符串直接拼接。
+- `GatewayRuntimeSnapshot` 位于 application model 边界，不进入 domain；只读快照查询端口返回 `Optional<GatewayRuntimeSnapshot>`，未初始化时返回 empty，禁止制造默认策略。请求调用方必须在请求开始时只读取一次 snapshot 对象，并通过请求作用域上下文贯穿整个请求；同一请求不得反复读取底层 `AtomicReference`。
 - `ReleaseTarget.versionLabel` 是可选观测元数据；`trafficPolicies` 与 `canaryPolicies` 的 map key 必须分别等于内部 `policyId`，该等式属于 schema 之后的语义校验。没有经批准的内部 CONNECT/TRACE 场景，因此路由和重试策略默认拒绝这两个方法。
 - 策略校验入站边界接收有大小上限的原始 JSON 候选文档，先返回所有 schema/语义违规，再允许构造成领域包；违规项按 `path`、`code`、`message` 升序稳定排序，不能在首个错误处短路。版本或 checksum 尚不可读时在校验结果中省略对应字段。
 - 对外 `ValidationResult` 只包含 valid、可安全读取的 version/checksum 摘要和稳定排序的违规项；可信 raw JSON 与 bundle 不进入管理响应。校验失败通过携带该安全结果的应用异常返回。

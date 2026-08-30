@@ -139,7 +139,7 @@ components:
     GatewayStatus:
       type: object
       description: The reported in-process policy is derived from the durable active document and only advances when the shared persistent revision increases.
-      required: [status, policyVersion, policyChecksum, policyRevision, startedAt]
+      required: [status, policyVersion, policyChecksum, policyRevision, policyCommittedAt, startedAt]
       properties:
         status: { type: string, enum: [UP, DEGRADED, DOWN] }
         policyVersion: { type: string }
@@ -149,6 +149,10 @@ components:
           format: int64
           minimum: 1
           description: Shared monotonically increasing durable revision used by both PUBLISH and ROLLBACK; it, not SemVer, orders in-process replacement.
+        policyCommittedAt:
+          type: string
+          format: date-time
+          description: Persisted commit time belonging to the reported revision; it must not be synthesized by the application layer.
         startedAt: { type: string, format: date-time }
         lastRefreshAt: { type: string, format: date-time }
         lastRefreshFailureCode: { type: string }
@@ -231,7 +235,7 @@ components:
     ActivationOperation:
       type: object
       additionalProperties: false
-      description: Bounded durable operation state. RuntimeSnapshotStore atomic commit is the sole linearization point and returns the shared persistent revision plus the final active document. Defaults are a 10 minute in-progress lease, 24 hour completed TTL, and 10000 records. Capacity exhaustion rejects new operations instead of evicting in-progress records. A restart restores unexpired terminal records and reconciles nonterminal records with durable idempotency and active snapshot state; once a snapshot commit succeeds, an idempotency completion failure must never release the claim. An unresolved expired lease completes as SOURCE_UNAVAILABLE with OPERATION_INTERRUPTED without replaying activation.
+      description: Bounded durable operation state. RuntimeSnapshotStore atomic commit is the sole linearization point and atomically stores a commit receipt containing an opaque operation reference, original outcome, shared persistent revision, final active document, and persisted committedAt. Receipt TTL is no shorter than the activation completed TTL, receipt capacity is finite, and a receipt referenced by an unexpired completion record is not evicted. A receipt remains authoritative after later commits advance the active snapshot. Defaults are a 10 minute in-progress lease, 24 hour completed TTL, and 10000 operation records. Capacity exhaustion rejects new operations instead of evicting in-progress records. A restart restores unexpired terminal records and reconciles nonterminal records first with durable idempotency state and then with the receipt; once a snapshot commit succeeds, an idempotency completion failure must never release the claim. An unresolved expired lease completes as SOURCE_UNAVAILABLE with OPERATION_INTERRUPTED without replaying activation. ACCEPTED and IN_PROGRESS are nonterminal and never emulate completion with UNCHANGED, SOURCE_UNAVAILABLE, or a fabricated timestamp.
       required: [operationId, status, acceptedAt, updatedAt, expiresAt]
       properties:
         operationId: { type: string, format: uuid }
@@ -246,6 +250,15 @@ components:
           format: int64
           minimum: 1
           description: Durable revision of the final active document. PUBLISH and ROLLBACK share one monotonic sequence.
+        operationReference:
+          type: string
+          minLength: 16
+          maxLength: 256
+          description: Opaque bounded lookup key modeled by the Java port as ActivationCommitReference. Clients must not parse it or infer version, checksum, revision, or storage location from it.
+        committedAt:
+          type: string
+          format: date-time
+          description: Persisted time of the snapshot commit represented by the receipt; it is distinct from operation completedAt and is never synthesized.
         decisionCode: { type: string }
         acceptedAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
@@ -268,9 +281,22 @@ components:
                 - required: [checksum]
                 - required: [decisionCode]
                 - required: [completedAt]
+                - required: [revision]
+                - required: [operationReference]
+                - required: [committedAt]
         - if:
             required: [outcome]
             properties:
               outcome: { enum: [ACTIVATED, ROLLED_BACK, UNCHANGED] }
           then:
-            required: [version, checksum, revision]
+            required: [version, checksum, revision, operationReference, committedAt]
+        - if:
+            required: [outcome]
+            properties:
+              outcome: { enum: [REJECTED, CONFLICT, SOURCE_UNAVAILABLE] }
+          then:
+            not:
+              anyOf:
+                - required: [revision]
+                - required: [operationReference]
+                - required: [committedAt]

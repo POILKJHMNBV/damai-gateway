@@ -145,7 +145,10 @@ Filter 顺序必须用常量和架构测试固定：
 - T025 负责 `RoutePolicyPublicationUseCase` 的 PUBLISH/ROLLBACK 编排、幂等、完整校验、SemVer admission、`GatewayRuntimeSnapshot` 与进程内 `AtomicReference`；其测试只使用 fake `RuntimeSnapshotStore`。T028 才提供真实持久化 adapter，并负责原子提交、历史/LKG/最高水位、单调 revision、retention、损坏检测和重启恢复。
 - `RuntimeSnapshotStore.commitPublication`/`commitRollback` 的原子提交是唯一线性化点，二者返回持久化 revision 和最终 active document，并共用同一单调 revision。应用层只能从该提交结果构造不可变 `GatewayRuntimeSnapshot`；`AtomicReference` 仅接受 revision 严格更高的候选，不按 SemVer 判定回滚覆盖，也不在提交前切换。
 - 若持久化提交成功而幂等 `complete` 失败，应用服务不得 `release` claim；重试必须与持久化提交/活动状态对账后恢复，或命中同一幂等提交结果。只有提交前且无持久化副作用的瞬时失败才可安全释放。
-- 每个请求在开始时固定 snapshot version，避免处理中途策略变化。
+- `RoutePolicyPublicationUseCase` 返回带判别状态的应用结果：`IN_PROGRESS` 不携带终态 outcome/revision/`completedAt`，`COMPLETED` 才携带终态。`ACTIVATED`、`ROLLED_BACK`、`UNCHANGED` 必须携带持久化 revision，`StoredActivationResult` 保存该 revision 以保证重放一致。
+- 每次成功或幂等快照提交必须在同一事务保存 commit receipt：不透明 `ActivationCommitReference`、原 outcome、revision、最终 document 与持久化 `committedAt`。receipt 即使在 active 被后续提交推进后仍可读取；TTL 不短于 activation completed TTL，并有有限正容量上限。冲突不携带 snapshot，也不伪造 receipt。
+- 操作指纹使用固定 V1 domain 与逐字段 4-byte unsigned big-endian 长度前缀。PUBLISH 帧包含模式和精确 raw UTF-8 JSON；ROLLBACK 帧包含模式、严格 version 与 lowercase checksum；整帧 SHA-256，禁止字符串直接拼接。
+- `GatewayRuntimeSnapshot` 位于 application model；只读查询端口返回 `Optional`，未初始化不构造默认策略。每个请求只在开始时读取一次 snapshot 对象，并贯穿整个请求，避免处理中途混用 revision。
 - 保存最近有效快照到本地文件，带 checksum；启动时 Nacos 不可用可加载快照。
 - Discovery Locator 默认关闭；路由只来自已验证 bundle。
 
@@ -164,7 +167,9 @@ prerelease 标识（例如 `01`）拒绝；checksum 只能是输入本身的小�
 version+checksum 精确加载保留原貌的历史 JSON、以单一原子操作提交有限历史/LKG/
 最高水位/活动指针，以及提交不降低水位的显式回滚；它不接收或反序列化
 `RoutePolicyBundle`。PUBLISH/ROLLBACK 共用持久化单调 revision；两个提交都返回 revision
-与最终 active document，成为唯一线性化点。
+与最终 active document，成为唯一线性化点。revisioned active snapshot 与同事务 commit
+receipt 都保存持久化 `committedAt`；receipt 通过不透明 `ActivationCommitReference` 恢复原提交，
+其 TTL 不短于 activation completed TTL 且条目数有界。
 `PolicyActivationIdempotencyStore` 原子绑定幂等键与精确请求指纹，表达并发 claim、
 完成重放、载荷冲突与仅限无副作用失败的安全释放，并以有限租约、TTL 和条目上限约束
 状态。每次 claim/reclaim 返回新的 fencing token，complete/release 必须同时匹配键、
@@ -178,10 +183,11 @@ spec 表、`DomainLimits` 和 schema 三方对齐。本阶段不实现任何 ada
 
 Phase 3 按可独立验证的依赖切片推进，不跨片顺手实现：T022–T024 完成 schema format
 assertion、raw JSON 映射/语义和 JCS checksum；T025 使用 fake store 完成 PUBLISH/ROLLBACK
-应用编排、SemVer admission、带 fencing token 的幂等、提交结果处理、revision 门控的进程内
-不可变快照；T026–T027 接入 Nacos 和本地来源并统一进入 raw validation pipeline；T028
-只实现真实 `RuntimeSnapshotStore` adapter 的原子持久化、共享 revision、历史/LKG/水位、
-retention、损坏检测和重启恢复，T029 完成失败审计；
+应用编排、`IN_PROGRESS`/终态判别、成功 revision/幂等重放、V1 长度前缀指纹、commit receipt
+恢复、revision 门控的 application snapshot 与单次请求读取；T026–T027 接入 Nacos 和本地
+来源并统一进入 raw validation pipeline；T028 只实现真实 `RuntimeSnapshotStore` adapter 的
+原子持久化、共享 revision/`committedAt`、历史/LKG/水位、receipt retention/容量、损坏检测
+和重启恢复，T029 完成失败审计；
 T030–T032 最后生成显式 RouteDefinition、提供旧路径配置示例并完成 Phase 3 集成测试。
 每片均以 `mvn -B -ntp clean verify` 通过为停止条件。
 

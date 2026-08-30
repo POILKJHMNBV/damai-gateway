@@ -12,6 +12,7 @@ import com.damai.gateway.application.port.in.release.CanarySelectionUseCase;
 import com.damai.gateway.application.port.in.routing.ActivationOutcome;
 import com.damai.gateway.application.port.in.routing.IdempotencyKey;
 import com.damai.gateway.application.port.in.routing.PolicyViolation;
+import com.damai.gateway.application.port.in.routing.RoutePolicyPublicationResult;
 import com.damai.gateway.application.port.in.routing.PublishRoutePolicyCommand;
 import com.damai.gateway.application.port.in.routing.RollbackRoutePolicyCommand;
 import com.damai.gateway.application.port.in.routing.RoutePolicyCandidate;
@@ -157,9 +158,9 @@ class ApplicationContractsTest {
         assertThrows(IllegalArgumentException.class, () -> new PolicyViolation(" ", "path", "message"));
         assertThrows(NullPointerException.class, () -> new PolicyViolation("CODE", null, "message"));
         assertThrows(IllegalArgumentException.class, () -> new RoutePolicyActivationResult(
-                ActivationOutcome.ACTIVATED, " ", CHECKSUM, "ACTIVATED", NOW));
+                ActivationOutcome.ACTIVATED, " ", CHECKSUM, 1L, "ACTIVATED", NOW));
         assertThrows(NullPointerException.class, () -> new RoutePolicyActivationResult(
-                ActivationOutcome.ACTIVATED, "1.0.0", CHECKSUM, null, NOW));
+                ActivationOutcome.ACTIVATED, "1.0.0", CHECKSUM, 1L, null, NOW));
         assertThrows(IllegalArgumentException.class, () -> new AuditRecordingResult(true, " "));
         assertThrows(NullPointerException.class, () -> new AuditRecordingResult(true, null));
     }
@@ -207,28 +208,35 @@ class ApplicationContractsTest {
     void activationResultCoversEveryOutcomeWithoutWeakeningBoundaryValidation() {
         for (ActivationOutcome outcome : ActivationOutcome.values()) {
             assertDoesNotThrow(() -> new RoutePolicyActivationResult(
-                    outcome, "1.0.0", CHECKSUM, outcome.name(), NOW));
+                    outcome,
+                    "1.0.0",
+                    CHECKSUM,
+                    successful(outcome) ? 1L : null,
+                    outcome.name(),
+                    NOW));
         }
 
         RoutePolicyActivationResult result = new RoutePolicyActivationResult(
-                ActivationOutcome.ACTIVATED, "1.0.0", CHECKSUM, " ACTIVATED ", NOW);
+                ActivationOutcome.ACTIVATED, "1.0.0", CHECKSUM, 1L, " ACTIVATED ", NOW);
         assertEquals(Optional.of("1.0.0"), result.version());
         assertEquals(Optional.of(CHECKSUM), result.checksum());
+        assertEquals(Optional.of(1L), result.revision());
         assertEquals("ACTIVATED", result.decisionCode());
         RoutePolicyActivationResult rejected = new RoutePolicyActivationResult(
-                ActivationOutcome.REJECTED, (String) null, null, "INVALID_DOCUMENT", NOW);
+                ActivationOutcome.REJECTED, (String) null, null, null, "INVALID_DOCUMENT", NOW);
         assertTrue(rejected.version().isEmpty());
         assertTrue(rejected.checksum().isEmpty());
+        assertTrue(rejected.revision().isEmpty());
         assertThrows(IllegalArgumentException.class, () -> new RoutePolicyActivationResult(
-                ActivationOutcome.ACTIVATED, " 1.0.0 ", CHECKSUM, "ACTIVATED", NOW));
+                ActivationOutcome.ACTIVATED, " 1.0.0 ", CHECKSUM, 1L, "ACTIVATED", NOW));
         assertThrows(IllegalArgumentException.class, () -> new RoutePolicyActivationResult(
-                ActivationOutcome.ACTIVATED, (String) null, null, "ACTIVATED", NOW));
+                ActivationOutcome.ACTIVATED, (String) null, null, 1L, "ACTIVATED", NOW));
         assertThrows(IllegalArgumentException.class, () -> new RoutePolicyActivationResult(
-                null, "1.0.0", CHECKSUM, "ACTIVATED", NOW));
+                null, "1.0.0", CHECKSUM, 1L, "ACTIVATED", NOW));
         assertThrows(IllegalArgumentException.class, () -> new RoutePolicyActivationResult(
-                ActivationOutcome.ACTIVATED, "1.0.0", CHECKSUM, "ACTIVATED", null));
+                ActivationOutcome.ACTIVATED, "1.0.0", CHECKSUM, 1L, "ACTIVATED", null));
         assertThrows(IllegalArgumentException.class, () -> new RoutePolicyActivationResult(
-                ActivationOutcome.REJECTED, Optional.empty(), null, "REJECTED", NOW));
+                ActivationOutcome.REJECTED, Optional.empty(), Optional.empty(), null, "REJECTED", NOW));
     }
 
     @Test
@@ -249,13 +257,13 @@ class ApplicationContractsTest {
                 new ValidationResult(true, Optional.of("1.0.0"), Optional.of(CHECKSUM), List.of());
         RoutePolicyPublicationUseCase publication = new RoutePolicyPublicationUseCase() {
             @Override
-            public java.util.concurrent.CompletionStage<RoutePolicyActivationResult> publish(
+            public java.util.concurrent.CompletionStage<RoutePolicyPublicationResult> publish(
                     PublishRoutePolicyCommand command) {
                 return completedActivation();
             }
 
             @Override
-            public java.util.concurrent.CompletionStage<RoutePolicyActivationResult> rollback(
+            public java.util.concurrent.CompletionStage<RoutePolicyPublicationResult> rollback(
                     RollbackRoutePolicyCommand command) {
                 return completedActivation();
             }
@@ -272,7 +280,7 @@ class ApplicationContractsTest {
         assertTrue(validation.validate(new ValidateRoutePolicyCommand(new RoutePolicyCandidate("{}"))).valid());
         assertEquals(ActivationOutcome.ACTIVATED, publication.rollback(new RollbackRoutePolicyCommand(
                 "1.0.0", CHECKSUM, new IdempotencyKey("activation-key"))).toCompletableFuture()
-                .getNow(null).outcome());
+                .getNow(null).terminalResult().orElseThrow().outcome());
         assertEquals("ALLOW", access.evaluate(new AccessEvaluationQuery(accessRequest(), publicSecurityPolicy()))
                 .toCompletableFuture().getNow(null).decisionCode());
         assertEquals("ALLOWED", traffic.evaluate(new TrafficEvaluationQuery(
@@ -283,9 +291,16 @@ class ApplicationContractsTest {
         assertTrue(audit.record(new RecordAuditEventCommand(event())).toCompletableFuture().getNow(null).accepted());
     }
 
-    private static CompletableFuture<RoutePolicyActivationResult> completedActivation() {
-        return CompletableFuture.completedFuture(new RoutePolicyActivationResult(
-                ActivationOutcome.ACTIVATED, "1.0.0", CHECKSUM, "ACTIVATED", NOW));
+    private static CompletableFuture<RoutePolicyPublicationResult> completedActivation() {
+        return CompletableFuture.completedFuture(RoutePolicyPublicationResult.completed(
+                new RoutePolicyActivationResult(
+                        ActivationOutcome.ACTIVATED, "1.0.0", CHECKSUM, 1L, "ACTIVATED", NOW)));
+    }
+
+    private static boolean successful(ActivationOutcome outcome) {
+        return outcome == ActivationOutcome.ACTIVATED
+                || outcome == ActivationOutcome.ROLLED_BACK
+                || outcome == ActivationOutcome.UNCHANGED;
     }
 
     private static ReleaseTarget target(String serviceId) {

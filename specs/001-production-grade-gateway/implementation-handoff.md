@@ -19,6 +19,10 @@ specs/001-production-grade-gateway/
 - 策略契约必须保持：严格 SemVer 2.0.0 precedence（仅 build metadata 不同属于同一准入版本）、原始小写 64 位 SHA-256、JCS checksum 排除顶层 checksum；公开校验端口只返回安全结果，外部 PUBLISH 只携带有界 raw JSON/idempotency key。完整校验后仅能在 `application.service.routing` 内部签发 package-private `ValidatedRoutePolicyDocument`，内部 package-private `ActivateRoutePolicyCommand` 的 PUBLISH 只能消费该可信产物，不能消费普通 bundle；ROLLBACK 只携带 version/checksum/idempotency key，并从可信历史精确加载原始 JSON 后重新签发可信产物。
 - T025 只负责 `RoutePolicyPublicationUseCase` 的 PUBLISH/ROLLBACK 应用编排、幂等、完整校验、SemVer admission 结果处理、`GatewayRuntimeSnapshot` 与进程内 `AtomicReference`，测试只使用 fake `RuntimeSnapshotStore`；T028 才实现真实持久化 adapter，负责原子提交、历史/LKG/最高水位、共享单调 revision、retention、损坏检测和重启恢复。不得跨任务搬移职责。
 - `RuntimeSnapshotStore.commitPublication`/`commitRollback` 是各自动作的唯一线性化点，必须返回持久化 revision 与最终 active document；PUBLISH/ROLLBACK 共用一条 revision 序列。`AtomicReference` 只接受 revision 更高的提交结果，不能按 SemVer 阻止显式回滚覆盖，也不能在提交前切换。持久化提交成功后，幂等 complete 失败不得 release；重试必须与持久化提交/活动状态对账恢复或命中同一幂等提交。`RuntimeSnapshotStore` 不得从 bundle 反序列化原始 JSON。
+- `RoutePolicyPublicationUseCase` 必须用判别状态区分 `IN_PROGRESS` 与 `COMPLETED`；处理中不携带 outcome、revision 或 `completedAt`，不得借用 `UNCHANGED`/`SOURCE_UNAVAILABLE` 或伪造完成时间。`ACTIVATED`、`ROLLED_BACK`、`UNCHANGED` 等成功终态必须携带持久化 revision；`StoredActivationResult` 保存同一 revision，并原样重放 outcome、version、checksum、revision、decisionCode 和 `completedAt`。
+- 每次成功或幂等快照提交都必须在同一持久化事务中写入有界 commit receipt：receipt 以不透明 `ActivationCommitReference` 精确查找，保存原 outcome、revision、最终 `StoredRoutePolicyDocument` 和持久化 `committedAt`。后续操作推进 active 后 receipt 仍是原提交事实；其 TTL 不短于 activation completed TTL，最大条目数为有限正数，不得驱逐仍被未过期完成记录引用的 receipt。`RevisionedActiveSnapshot` 也保存同源持久化 `committedAt`，应用层不得补造。
+- 激活操作指纹必须是确定性 V1 字节帧：固定 domain 后每个字段以 4-byte unsigned big-endian 长度前缀加精确字节编码；PUBLISH 为模式+精确 raw UTF-8 JSON，ROLLBACK 为模式+严格 SemVer+lowercase checksum，整帧计算 SHA-256，禁止直接拼接无长度边界的字符串。
+- `GatewayRuntimeSnapshot` 属于 application model，不属于 domain；只读查询端口返回 `Optional<GatewayRuntimeSnapshot>`，未初始化时返回 empty 而不制造默认策略。每个请求只在开始时读取一次 snapshot 对象，并在请求上下文内贯穿使用，不得反复读取 `AtomicReference`。
 - 激活幂等存储必须原子绑定精确操作指纹并设置有限 lease/TTL/条目上限，每次 claim/reclaim 生成新 fencing token，complete/release 必须拒绝旧 token。`ValidatedRoutePolicyDocument` 构造器与签发入口保持 package-private。`ReleaseTarget.versionLabel` 可选，traffic/canary map key 必须等于内部 policyId；没有经批准的内部场景时拒绝 CONNECT/TRACE。
 - Draft 2020-12 schema validator 必须显式开启 format assertion；不得把 date-time、URI 等 format 只当注解。
 - `DomainLimits`、领域构造器与 route-policy schema 的资源硬上限必须一致，adapter 不得放宽；审计主体/IP 只能使用版本化 HMAC-SHA-256 伪名值对象；按仓库所有者决定，默认 profile 保持 real-infra 供工作站真实组件开发，普通构建测试必须显式使用 local/test，生产必须显式使用 prod 且不得继承开发值。
@@ -57,4 +61,15 @@ active document，幂等命中复用既有 revision；冲突结果不携带 snap
 也没有实施 T025/T028。
 
 T025 及后续任务仍未实施；T025 不得实现真实持久化 adapter，T028 不得重新实现应用编排。
+
+2026-08-30 已按编号重新打开并完成 T017/T018 的 T025 前置契约收口。T017 新增纯 Java
+`ActivationCommitReference`、`ActivationCommitReceiptPolicy`、`SnapshotCommitReceipt`，
+两种提交接收 reference 并新增按 reference 异步查询 receipt；
+`RevisionedActiveSnapshot` 增加持久化 `committedAt`，`StoredActivationResult` 增加成功终态
+必需 revision。T018 新增 `PublicationExecutionStatus`/`RoutePolicyPublicationResult`，
+`IN_PROGRESS` 不携带终态，`COMPLETED` 必须携带 terminal result；成功终态同时携带
+version/checksum/revision/`completedAt`。契约测试与 ArchUnit 已覆盖 active 推进后恢复、
+receipt/reference/幂等键脱敏、执行态不变量、admin contract 对齐和无框架依赖。
+本次没有实施 T025/T028，也没有创建发布服务或持久化 adapter。后续实施 T025 时只使用
+fake store 验证应用侧编排和恢复；T028 才实现 receipt 与 snapshot 同事务原子持久化。
 不得在本次证据基础上开始激活、水位、幂等、Nacos、持久化或 RouteDefinition 工作。

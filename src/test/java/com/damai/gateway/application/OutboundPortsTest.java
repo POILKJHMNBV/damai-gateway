@@ -9,6 +9,8 @@ import org.junit.jupiter.api.Test;
 import com.damai.gateway.application.port.out.ActivationClaimResult;
 import com.damai.gateway.application.port.out.ActivationClaimStatus;
 import com.damai.gateway.application.port.out.ActivationClaimToken;
+import com.damai.gateway.application.port.out.ActivationCommitReceiptPolicy;
+import com.damai.gateway.application.port.out.ActivationCommitReference;
 import com.damai.gateway.application.port.out.ActivationIdempotencyPolicy;
 import com.damai.gateway.application.port.out.ActivationIdempotencyKey;
 import com.damai.gateway.application.port.out.ActivationOperationFingerprint;
@@ -17,6 +19,7 @@ import com.damai.gateway.application.port.out.RevisionedActiveSnapshot;
 import com.damai.gateway.application.port.out.RuntimeSnapshotStore;
 import com.damai.gateway.application.port.out.SnapshotCommitOutcome;
 import com.damai.gateway.application.port.out.SnapshotCommitResult;
+import com.damai.gateway.application.port.out.SnapshotCommitReceipt;
 import com.damai.gateway.application.port.out.StoredActivationResult;
 import com.damai.gateway.application.port.out.StoredRoutePolicyDocument;
 
@@ -62,10 +65,20 @@ class OutboundPortsTest {
         assertStagePayload(
                 "commitPublication",
                 SnapshotCommitResult.class.getName(),
+                ActivationCommitReference.class,
                 StoredRoutePolicyDocument.class,
-                int.class);
+                int.class,
+                ActivationCommitReceiptPolicy.class);
         assertStagePayload(
-                "commitRollback", SnapshotCommitResult.class.getName(), StoredRoutePolicyDocument.class);
+                "commitRollback",
+                SnapshotCommitResult.class.getName(),
+                ActivationCommitReference.class,
+                StoredRoutePolicyDocument.class,
+                ActivationCommitReceiptPolicy.class);
+        assertStagePayload(
+                "loadCommitReceipt",
+                "java.util.Optional<com.damai.gateway.application.port.out.SnapshotCommitReceipt>",
+                ActivationCommitReference.class);
         assertStage("loadHighestAcceptedVersion");
     }
 
@@ -73,7 +86,8 @@ class OutboundPortsTest {
     void snapshotCommitResultCarriesRevisionedActiveStateWithoutAmbiguousConflictPayload() {
         StoredRoutePolicyDocument document =
                 new StoredRoutePolicyDocument("1.0.0", "a".repeat(64), "{}");
-        RevisionedActiveSnapshot activeSnapshot = new RevisionedActiveSnapshot(17, document);
+        Instant committedAt = Instant.parse("2026-08-30T01:00:00Z");
+        RevisionedActiveSnapshot activeSnapshot = new RevisionedActiveSnapshot(17, document, committedAt);
 
         SnapshotCommitResult committed = SnapshotCommitResult.committed(activeSnapshot);
         SnapshotCommitResult idempotent = SnapshotCommitResult.idempotent(activeSnapshot);
@@ -83,10 +97,12 @@ class OutboundPortsTest {
         assertEquals(activeSnapshot, committed.activeSnapshot().orElseThrow());
         assertEquals(SnapshotCommitOutcome.IDEMPOTENT, idempotent.outcome());
         assertEquals(17, idempotent.activeSnapshot().orElseThrow().revision());
+        assertEquals(committedAt, idempotent.activeSnapshot().orElseThrow().committedAt());
         assertEquals(SnapshotCommitOutcome.CONFLICT, conflict.outcome());
         assertEquals(Optional.empty(), conflict.activeSnapshot());
-        assertThrows(IllegalArgumentException.class, () -> new RevisionedActiveSnapshot(0, document));
-        assertThrows(IllegalArgumentException.class, () -> new RevisionedActiveSnapshot(1, null));
+        assertThrows(IllegalArgumentException.class, () -> new RevisionedActiveSnapshot(0, document, committedAt));
+        assertThrows(IllegalArgumentException.class, () -> new RevisionedActiveSnapshot(1, null, committedAt));
+        assertThrows(IllegalArgumentException.class, () -> new RevisionedActiveSnapshot(1, document, null));
         assertThrows(IllegalArgumentException.class,
                 () -> new SnapshotCommitResult(SnapshotCommitOutcome.COMMITTED, Optional.empty()));
         assertThrows(IllegalArgumentException.class,
@@ -120,7 +136,7 @@ class OutboundPortsTest {
                 () -> new ActivationIdempotencyPolicy(Duration.ofMinutes(1), Duration.ofMinutes(1), 100_001));
 
         StoredActivationResult stored = new StoredActivationResult(
-                "ACTIVATED", "1.0.0", "b".repeat(64), "POLICY_ACTIVATED",
+                "ACTIVATED", "1.0.0", "b".repeat(64), Optional.of(17L), "POLICY_ACTIVATED",
                 Instant.parse("2026-08-28T00:00:00Z"));
         ActivationClaimToken token = new ActivationClaimToken("claim-token-00000001");
         ActivationClaimResult claimed = new ActivationClaimResult(
@@ -133,6 +149,7 @@ class OutboundPortsTest {
         assertEquals(ActivationClaimStatus.IN_PROGRESS, inProgress.status());
         assertEquals(ActivationClaimStatus.CONFLICT, conflict.status());
         assertEquals("ACTIVATED", stored.outcome());
+        assertEquals(Optional.of(17L), stored.revision());
     }
 
     @Test
@@ -159,7 +176,7 @@ class OutboundPortsTest {
     @Test
     void activationClaimCarriesStoredResultOnlyForCompletedReplay() {
         StoredActivationResult stored = new StoredActivationResult(
-                "ACTIVATED", "1.0.0", "b".repeat(64), "POLICY_ACTIVATED",
+                "ACTIVATED", "1.0.0", "b".repeat(64), Optional.of(17L), "POLICY_ACTIVATED",
                 Instant.parse("2026-08-28T00:00:00Z"));
 
         ActivationClaimToken token = new ActivationClaimToken("claim-token-00000001");
@@ -182,8 +199,36 @@ class OutboundPortsTest {
                 () -> new ActivationClaimResult(
                         ActivationClaimStatus.IN_PROGRESS, Optional.of(token), Optional.empty()));
         assertThrows(IllegalArgumentException.class,
-                () -> new StoredActivationResult("ACTIVATED", "1.0.0", " ", "CODE",
+                () -> new StoredActivationResult("ACTIVATED", "1.0.0", " ", Optional.of(1L), "CODE",
                         Instant.parse("2026-08-28T00:00:00Z")));
+        assertThrows(IllegalArgumentException.class,
+                () -> new StoredActivationResult(
+                        "ACTIVATED", "1.0.0", "b".repeat(64), Optional.empty(), "CODE",
+                        Instant.parse("2026-08-28T00:00:00Z")));
+        assertThrows(IllegalArgumentException.class,
+                () -> new StoredActivationResult(
+                        "REJECTED", null, null, Optional.of(1L), "CODE",
+                        Instant.parse("2026-08-28T00:00:00Z")));
+    }
+
+    @Test
+    void commitReferenceReceiptAndIdempotencyKeyDiagnosticsAreRedacted() {
+        String secretReference = "commit-reference-secret";
+        String secretKey = "idempotency-secret";
+        StoredRoutePolicyDocument document =
+                new StoredRoutePolicyDocument("1.0.0", "c".repeat(64), "{\"secret\":\"raw-policy\"}");
+        ActivationCommitReference reference = new ActivationCommitReference(secretReference);
+        SnapshotCommitReceipt receipt = new SnapshotCommitReceipt(
+                reference,
+                SnapshotCommitOutcome.COMMITTED,
+                9,
+                document,
+                Instant.parse("2026-08-30T01:00:00Z"));
+
+        assertFalse(reference.toString().contains(secretReference));
+        assertFalse(receipt.toString().contains(secretReference));
+        assertFalse(receipt.toString().contains("raw-policy"));
+        assertFalse(new ActivationIdempotencyKey(secretKey).toString().contains(secretKey));
     }
 
     /** 端口契约只允许异步完成信号，避免 adapter 把阻塞存储暴露到应用层。 */
