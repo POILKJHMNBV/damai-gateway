@@ -104,6 +104,18 @@ class ArchitectureRulesTest {
     }
 
     @Test
+    void applicationModelDependsOnlyOnJavaAndDomainClasses() {
+        // application model 是应用边界的只读读模型，不能把 Spring、HTTP 或任何 adapter 类型带入核心。
+        ArchRule rule = classes()
+                .that().resideInAPackage("..application.model..")
+                .should().onlyDependOnClassesThat()
+                .resideInAnyPackage("java..", "com.damai.gateway.domain..")
+                .allowEmptyShould(true);
+
+        rule.check(importer.importPackages(BASE_PACKAGE));
+    }
+
+    @Test
     void interfacesDoNotDependOnOutboundPorts() {
         // 入站适配器可以调用入站端口，但不能绕过应用用例直接取得 Redis/Kafka 等出站能力。
         ArchRule rule = noClasses()
@@ -125,6 +137,7 @@ class ArchitectureRulesTest {
                         "com.damai.gateway.application.service..",
                         "com.damai.gateway.application.port.in..",
                         "com.damai.gateway.application.port.out..",
+                        "com.damai.gateway.application.model..",
                         "com.damai.gateway.domain..",
                         "com.fasterxml.jackson..",
                         "com.networknt.schema..",
