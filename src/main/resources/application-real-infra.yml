@@ -4,6 +4,7 @@ spring:
       on-profile: real-infra
     import:
       - optional:nacos:damai-gateway.yaml?group=${NACOS_CONFIG_GROUP:DEFAULT_GROUP}
+      - optional:nacos:${NACOS_ROUTE_POLICY_DATA_ID:damai-gateway-route-policy.json}?group=${NACOS_CONFIG_GROUP:DEFAULT_GROUP}
   cloud:
     nacos:
       username: ${NACOS_USERNAME:nacos}
@@ -11,8 +12,10 @@ spring:
       discovery:
         server-addr: ${NACOS_SERVER_ADDR:192.168.161.128:8848}
       config:
+        enabled: true
         server-addr: ${NACOS_SERVER_ADDR:192.168.161.128:8848}
         group: ${NACOS_CONFIG_GROUP:DEFAULT_GROUP}
+        timeout: ${NACOS_CONFIG_TIMEOUT:3000}
         file-extension: yaml
   data:
     redis:
@@ -24,3 +27,10 @@ spring:
       timeout: ${REDIS_TIMEOUT:2s}
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:192.168.161.128:9092}
+
+damai:
+  gateway:
+    route-policy:
+      nacos:
+        data-id: ${NACOS_ROUTE_POLICY_DATA_ID:damai-gateway-route-policy.json}
+        group: ${NACOS_CONFIG_GROUP:DEFAULT_GROUP}

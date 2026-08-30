@@ -348,3 +348,25 @@ JCS 算法、激活/水位/幂等、Nacos、持久化或 RouteDefinition。
 
 - 最终执行 `mvn -B -ntp clean verify`：通过；T022–T024 相关测试与全量质量门禁通过。
 - 未 commit、未 push、未运行 `$speckit-converge`；T025 及后续任务保持未勾选。
+
+## 2026-08-30 — T026 Nacos raw route-policy source
+
+本次仅实施 T026，未进入 T027、T028、T029 或其他任务：
+
+- 新增 `infrastructure.nacos.NacosRoutePolicySource`，通过 Spring Cloud Alibaba 当前基线的
+  `ConfigService.getConfigAndSignListener` 在 Spring 生命周期启动阶段读取并监听 Nacos；
+  `application-real-infra.yml` 增加对应 `spring.config.import` 和同一 dataId/group 配置，未使用
+  `bootstrap.yml`。
+- source 只缓存并返回有界 raw JSON，复用 `RoutePolicyCandidate.MAX_UTF8_BYTES`，以字符扫描执行
+  UTF-8 上限检查，保留非空原文的字节/字段顺序；空配置清空来源，超限或非法 Unicode 更新保留
+  上一个有界值。重复键、字段乱序、回调乱序和非法 JSON 不在 source 层解析或排序。
+- `NacosRoutePolicySourceTest` 使用本地 mock `ConfigService` 覆盖合法、空、超限、重复、乱序、
+  非法 raw、初始读取失败和 listener 释放；非法 raw 仅通过 `RoutePolicyCandidate` 进入既有
+  `RoutePolicyValidationService` 并得到 `MALFORMED_JSON`，证明 source 未绕过完整校验管线。
+
+### Validation evidence
+
+- T026 定向测试：9 tests，0 failure/error/skipped；未连接工作站真实 Nacos。
+- `mvn -B -ntp clean verify`：**PASS**；89 tests，0 failure/error/skipped；JaCoCo 行覆盖率门禁、
+  Spotless 和 SpotBugs 全部通过。
+- T027、T028、T029 及其他任务保持未勾选；未 commit、未 push、未运行 `$speckit-converge`。
