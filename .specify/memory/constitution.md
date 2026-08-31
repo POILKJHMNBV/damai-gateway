@@ -1,10 +1,12 @@
 <!--
 Sync Impact Report
-- Version change: template -> 1.0.0
-- Added principles: Fixed Runtime Baseline; Architectural Boundaries; Reactive and
-  Bounded Execution; Secure Trust Boundary; Evidence-Driven Delivery
-- Added sections: Technology and Security Constraints; Development Workflow and Gates
-- Removed sections: unresolved template placeholders
+- Version change: 1.0.0 -> 1.1.0
+- Modified principles: Evidence-Driven Delivery -> Executable Contracts and
+  Evidence-Driven Delivery
+- Materially expanded sections: Development Workflow and Gates (Definition of Ready,
+  Failure-Sequence-First Tests, Evidence Mapping, Independent Acceptance Review)
+- Added sections: none
+- Removed sections: none
 - Follow-up TODOs: none
 -->
 
@@ -46,14 +48,16 @@ and production-private endpoints MUST NOT be committed. The owner-authorized
 credentials; those values MUST be treated as test-only and MUST NOT be reused for
 production deployment.
 
-### V. Evidence-Driven Delivery
+### V. Executable Contracts and Evidence-Driven Delivery
 
 Codex MUST implement only task IDs explicitly requested by the user. Every behavior
-change MUST include the narrowest useful automated test, and every coherent task slice
-MUST finish with `mvn -B -ntp clean verify`. A task may be marked complete only when its
-acceptance evidence passes. Real-infrastructure, release, performance and deployment
-claims require their dedicated validation commands and artifacts; a unit test alone is
-not sufficient evidence.
+change MUST be traced from requirement and invariant through its provider, consumer,
+port or type, persistence point, linearization point, failure sequence, test level, task
+ID and blocker status. Cross-task behavior MUST be proven by an end-to-end failure-
+sequence test; isolated provider and consumer tests are not equivalent evidence. Build
+success proves only that the tests which ran passed, not that acceptance coverage is
+complete. Real-infrastructure, release, performance and deployment claims require their
+dedicated validation commands and executed artifacts.
 
 ## Technology and Security Constraints
 
@@ -71,14 +75,38 @@ not sufficient evidence.
 
 1. Read `BASELINE-OVERRIDE.md`, `spec.md`, `clarify.md`, `plan.md`, `data-model.md`,
    `tasks.md` and `implementation-handoff.md` in that order before editing code.
-2. Preserve user changes and do not commit, push or rewrite history unless requested.
-3. Keep task slices reviewable. Do not implement adjacent tasks for completeness.
-4. Run `mvn -B -ntp clean verify` after every coherent slice.
-5. Run `mvn -B -ntp verify -Preal-infra` only for infrastructure-facing slices or
-   explicit real-component validation.
-6. Tasks marked `[RELEASE]` are excluded from routine development and run only when
-   explicitly requested for release admission.
-7. Do not lower assertions, disable tests or hide failures to satisfy a gate.
+2. Before production edits, pass the **Definition of Ready** gate: identify the exact
+   authorized task IDs; resolve requirement, provider, consumer, port/type, persistence
+   and linearization ownership; enumerate failure sequences and required test levels;
+   and confirm that every required port can represent the demanded behavior. If a port
+   cannot do so, stop before editing production code.
+3. Before declaring implementation complete, pass the **Failure-Sequence-First Tests**
+   gate: test the smallest complete failure sequence across task boundaries, including
+   relevant crash, retry, concurrency, expiry, cancellation or restart windows. Tests
+   that exercise each component separately do not satisfy an end-to-end invariant.
+4. Pass the **Evidence Mapping** gate by recording, for every acceptance invariant,
+   `requirement/invariant -> failure sequence -> production linearization point -> test
+   method -> executed report`. Evidence MUST name concrete test methods and reports,
+   rather than only a class, command or task checkbox.
+5. Pass the **Independent Acceptance Review** gate after implementation. The reviewer
+   MUST ignore existing `[x]` marks and independently traverse `requirement -> provider
+   -> consumer -> port/type -> persistence point -> linearization point -> failure
+   sequence -> test level -> task ID -> blocker`.
+6. Within explicitly authorized task IDs, Codex MUST correct discovered implementation
+   defects and rerun the required gates. Contract gaps, contradictions, unimplementable
+   ports, adjacent-task changes, baseline changes or scope expansion MUST stop the slice
+   and be reported; they MUST NOT be silently repaired.
+7. A task may become `[x]` only after its implementation, failure-sequence tests,
+   ordinary build, required real-infrastructure evidence, artifact consistency and the
+   absence of CRITICAL or HIGH blockers have all been demonstrated. A pre-existing
+   `[x]` is never acceptance evidence by itself.
+8. Preserve user changes and do not commit, push or rewrite history unless requested.
+9. Run `mvn -B -ntp clean verify` after every coherent slice. Run
+   `mvn -B -ntp verify -Preal-infra` only when real Nacos, Redis or Kafka protocol,
+   atomicity, persistence or failure semantics are within the authorized scope.
+10. Tasks marked `[RELEASE]` are excluded from routine development and run only when
+    explicitly requested for release admission. Do not lower assertions, disable tests
+    or hide failures to satisfy any gate.
 
 ## Governance
 
@@ -89,5 +117,7 @@ explicit user decision, an updated Sync Impact Report and a semantic version cha
 Major versions remove or redefine principles, minor versions add or materially expand
 principles, and patch versions clarify wording. Every implementation review MUST verify
 scope, architecture, reactive safety, security and test evidence against this document.
+An independent acceptance review MUST classify unresolved findings by severity and MUST
+block completion on every CRITICAL or HIGH finding.
 
-**Version**: 1.0.0 | **Ratified**: 2026-08-25 | **Last Amended**: 2026-08-26
+**Version**: 1.1.0 | **Ratified**: 2026-08-25 | **Last Amended**: 2026-08-31

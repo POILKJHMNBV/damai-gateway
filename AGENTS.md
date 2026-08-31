@@ -37,6 +37,61 @@ Run `clean verify` after every coherent task slice. Never report completion when
 - Do not commit, push, rewrite Git history or change remote configuration unless explicitly asked.
 - Preserve existing specs and update task evidence when behavior changes.
 
+## Four delivery gates
+
+Apply these gates to every implementation or defect-fix slice. A passing build is necessary but is not acceptance evidence by itself.
+
+### Gate 1: Definition of Ready
+
+Before editing production code, record the complete review chain:
+
+`requirement → provider → consumer → port/type → persistence point → linearization point → failure sequence → test level → task ID → blocker`
+
+- Confirm the exact task IDs authorized by the user and the dependency order from `tasks.md`.
+- Identify every affected provider, consumer, port/type, persistence point and production linearization point.
+- Enumerate relevant success and failure sequences, including crash, retry, concurrency, expiry, cancellation and restart windows where applicable.
+- Select the narrowest test level that can prove each complete sequence, including required real-component evidence.
+- Verify that existing contracts and ports can represent every required state, transition and recovery outcome.
+- If a contract is missing, contradictory or unimplementable, stop before production edits and report the blocker. Do not silently alter an adjacent task or contract.
+
+### Gate 2: Failure-Sequence-First Tests
+
+- Derive tests from complete failure sequences, not only from class responsibilities or happy paths.
+- Cross-task invariants require an end-to-end failure-sequence test spanning the actual provider and consumer boundary. Separate provider and consumer unit tests do not prove the combined invariant.
+- Place assertions at the production linearization point and at externally observable outcomes.
+- Do not treat mocks or fakes as evidence for real Nacos, Redis or Kafka protocol, atomicity, persistence or failure semantics.
+
+### Gate 3: Evidence Mapping
+
+For every acceptance invariant, record this mapping in task evidence:
+
+`requirement/invariant → failure sequence → production linearization point → test method → executed report`
+
+- Name concrete test methods and their executed Surefire/Failsafe or dedicated gate reports.
+- Record the exact command and result for ordinary and, when required, real-infrastructure verification.
+- `mvn -B -ntp clean verify` proves only that the tests it executed passed; it does not prove that required acceptance coverage exists.
+
+### Gate 4: Independent Acceptance Review
+
+- After implementation and verification, review the slice again from the source requirements without relying on the implementer's assumptions.
+- Ignore existing `[x]` marks while reviewing. Reconstruct the complete review chain and compare it with production code, tests and executed reports.
+- Classify findings as CRITICAL, HIGH, MEDIUM or LOW. Any CRITICAL or HIGH finding blocks completion.
+- Within the explicitly authorized task IDs, correct implementation defects and rerun all affected gates.
+- Stop and report contract gaps, contradictions, unimplementable ports, adjacent-task changes, baseline changes or other scope expansion. These require explicit authorization and must not be silently repaired.
+
+### Completion rule
+
+A task may be changed to `[x]` only when all of the following are true:
+
+- authorized production implementation is complete;
+- complete failure-sequence tests pass;
+- `mvn -B -ntp clean verify` passes;
+- any required `mvn -B -ntp verify -Preal-infra` evidence passes and reports each component separately;
+- spec, clarify, plan, data model, contracts, tasks and implementation evidence remain consistent;
+- the independent acceptance review has no unresolved CRITICAL or HIGH blocker.
+
+A pre-existing `[x]` is only a recorded claim and never substitutes for independent acceptance evidence.
+
 ## Chinese comment requirements
 
 - 新增或修改生产代码时，必须补充与代码复杂度匹配的中文注释；提交验证前由 Codex 自查注释是否仍与实现一致。

@@ -13,7 +13,15 @@ specs/001-production-grade-gateway/
 3. T001–T021 已完成并有测试证据；除非用户明确重新打开指定任务，不得重复实现。
 4. Java 17、Spring Boot 3.3.0、Spring Cloud 2023.0.2、Spring Cloud Alibaba 2023.0.1.0 与 Maven 3.x 基线固定，不得重新选择或升级。
 5. 未经测试不得声称完成。
-6. Phase 3 当前治理状态：T017、T018、T022–T027 保持完成；T025 已完成 CL-079 application 生产者和 CL-080 恢复用例；T028、T029、T032 为未完成。不得把提交 `0961779` 的文档契约当作 T028/T029 生产实现证据。
+6. Phase 3 当前治理状态：T017、T018、T022–T028 保持完成；T025 已完成 CL-079 application 生产者和 CL-080 恢复用例；T028 已由提交 `601123e` 完成真实 Redis/LKG 持久化收口及 real-infra Redis 证据。T029–T032 为未完成，不得重新实现 T025/T028，且不得把提交 `0961779` 的文档契约单独当作 T029 生产实现证据。
+
+开始任何生产修改前，必须先通过四道门禁并把结论写入当前切片证据：
+1. Definition of Ready：按 `requirement → provider → consumer → port/type → persistence point → linearization point → failure sequence → test level → task ID → blocker` 完成全链路盘点；确认用户授权 task ID、依赖顺序、失败序列和测试层级，并验证端口能表达要求。端口不可实现、契约缺失或矛盾时，在生产修改前停止并报告。
+2. Failure-Sequence-First Tests：从完整失败序列设计测试，覆盖适用的 crash/retry/concurrency/expiry/cancellation/restart 窗口；跨任务不变量必须有贯穿真实 provider/consumer 边界的端到端失败序列测试，分离的单元测试不能替代。
+3. Evidence Mapping：逐项记录 `requirement/invariant → failure sequence → production linearization point → concrete test method → executed report`，并记录实际执行命令和结果。`clean verify` 只证明其已执行测试通过，不证明验收覆盖完整。
+4. Independent Acceptance Review：实现后从源需求重新审阅，忽略 tasks.md 既有 `[x]`，重新走完整链路并按 CRITICAL/HIGH/MEDIUM/LOW 分级；存在 CRITICAL/HIGH 时不得完成。
+
+在用户明确授权的 task ID 内发现实现缺陷时，自行修正并重跑受影响门禁；如果发现契约缺口、契约矛盾、端口不可实现、相邻任务变更、基线变更或范围扩张，立即停止并报告，不得静默修改。只有生产实现、完整失败序列测试、普通构建、所需 real-infra 证据、跨工件一致性以及独立验收全部通过且无 CRITICAL/HIGH blocker 时，才能把任务改为 `[x]`；原有 `[x]` 本身不是验收证据。
 
 随后执行 $speckit-implement：
 - 只执行用户在当前会话中明确指定的 task ID；没有明确 task ID 时不得自行选择任务。
@@ -35,6 +43,7 @@ specs/001-production-grade-gateway/
 - 对明确指定的多个 task，遵守 tasks.md 的依赖和顺序。
 - `[RELEASE]` task 不属于常规开发默认范围，只有用户明确要求发布准入时才执行；`[DEV-GATE]` 不得因发布任务延期而跳过。
 - 每完成一项，在 tasks.md 中将对应复选框改为 [x]。
+- 改为 [x] 前，把 checklists/requirements.md 的 Per-slice acceptance record 复制到该任务实现证据并逐项完成；不适用项必须给出理由，不能直接跳过。
 - 一个 coherent task slice 完成后运行一次 `mvn -B -ntp clean verify`。
 - 完成当前会话明确指定的 task ID 后立即停止。
 - 发现其他缺口只记录，不自动进入相邻任务、下一个 task ID 或下一 Phase。
@@ -48,12 +57,13 @@ specs/001-production-grade-gateway/
 
 ## Phase 3 recommended slices
 
-后续会话一次只授权一个切片。T025 已完成；当前 Phase 3 剩余治理顺序是
-T028（两个真实持久化 adapter 契约补齐）、T029（恢复
-用例委托与 source-event V1 key 窄金样）、T030–T031、T032（最终跨任务集成证据）。每片完成并通过
+后续会话一次只授权一个切片。T025、T028 已完成；当前 Phase 3 剩余治理顺序是
+T029（恢复用例委托与 source-event V1 key 窄金样）、T030、T031、T032（最终跨任务集成证据）。每片完成并通过
 `mvn -B -ntp clean verify` 后停止，不自动进入下一片。
 
-## Current route-policy validation status
+## Historical route-policy validation and contract record
+
+以下内容是各日期切片完成时的历史证据，不覆盖本文顶部的当前治理状态，也不得据此重新打开已完成任务。
 
 截至 2026-08-29，T022、T023、T024 均已完成。本次仅重新打开并完成 T023 的最窄稳健性修复：
 严格 JSON parser 固定拒绝重复键、comments、single quotes、unquoted fields、非标准数值和
@@ -106,9 +116,9 @@ fake store 验证应用侧编排和恢复；T028 才实现 receipt 与 snapshot 
   4-byte unsigned big-endian 长度帧并计算小写 SHA-256；sequence 只作诊断，不进入键。相同
   sourceId 和精确 raw UTF-8 JSON 必须跨重启得到相同键，无候选事件不生成发布键。
 
-下一次实现会话不得重新打开 T017/T018/T025；应依次补齐 T028 的
-reference/TTL/rollback 线性化/`committedAt`/receipt 逻辑过期/LKG 并发安全，再实施 T029。T029 自己提供 source-event V1
-key 的窄金样；T032 必须在 T029 之后最后提供跨任务集成证据，不再作为 T029 的前置条件。
+该契约补充当时要求不得重新打开 T017/T018/T025，并先补齐 T028 的
+reference/TTL/rollback 线性化/`committedAt`/receipt 逻辑过期/LKG 并发安全，再实施 T029；这些 T028 要求现已由提交 `601123e` 完成。T029 自己提供 source-event V1
+key 的窄金样；T032 必须在 T029–T031 之后最后提供跨任务集成证据，不再作为 T029 的前置条件。
 不得把本次文档更新当作生产实现证据。
 
 ## 2026-08-31 T025 CL-079/CL-080 production closure
