@@ -2,7 +2,7 @@
 
 **Feature Branch**: `001-production-grade-gateway`  
 **Created**: 2026-08-25  
-**Status**: Phase 3 T022–T028 complete; T025 ambiguous-commit, T026/T027 source lifecycle and T028 Redis persistence remediation complete; T029 and later deferred
+**Status**: Phase 3 T022–T027 complete; T025 已完成 CL-079/CL-080 application 收口，T028 持久化收口及 T029+ 尚未完成
 **Input**: 从零实现一个生产级 API Gateway，保留原网关的路由、服务发现、渠道验签、报文加解密、登录校验、接口限流、灰度路由、审计、文档聚合等能力；补齐现代网关常用能力；消除旧实现中的安全绕过、阻塞调用、ThreadLocal、错误限流、过度聚合响应体、错误 HTTP 语义等问题。
 
 ## Clarifications
@@ -30,6 +30,10 @@
 - `StoredActivationResult` 的成功终态必须显式携带生成该提交回执的 `ActivationCommitReference`；T025 在 application 内生成一次并把同一引用同时交给 `RuntimeSnapshotStore` 原子提交和幂等 `complete`。T028 只能持久化、校验和按调用方提供的引用查找 receipt，不得从幂等键、fingerprint、version、checksum 或 revision 重复推导 application 私有 reference。幂等完成写入时必须在同一原子操作中保证对应 receipt 的过期时间不早于该完成记录的过期时间；receipt 不存在、已过期或无法满足覆盖关系时，完成失败且不得释放已发生持久化提交的 claim。
 - application 必须提供启动恢复入站用例 `GatewayRuntimeSnapshotRecoveryUseCase`。其实现调用 `RuntimeSnapshotStore.loadLastKnownGood()`，对返回的精确 raw JSON 重新执行完整 schema、映射、语义和 JCS/checksum 校验，并以持久化 `revision` 更新 T025 持有的同一个 `GatewayRuntimeSnapshot`；空、不可用或非法快照保留当前有效 snapshot。恢复不得分配新 revision、写入 receipt 或创建/完成幂等记录。T029 生命周期协调器只依赖该 `application.port.in` 用例调用恢复；interfaces 不得依赖 `application.port.out`。
 - T029 对带候选的 `RoutePolicySourceEvent` 使用固定 `SOURCE_EVENT_KEY_V1_DOMAIN = "damai.gateway.route-policy.source-event.v1"` 生成来源事件幂等键：按 `[domain, sourceId, exactRawJson]` 顺序逐字段编码，每个字段使用精确 UTF-8 字节和 4-byte unsigned big-endian 长度前缀，对完整帧计算小写 SHA-256。`sequence` 不进入帧，只用于事件诊断和到达顺序；sourceId 与精确原文相同的事件必须跨重启得到相同键，任何原文空白或来源变化都必须改变键。EMPTY/REJECTED/UNAVAILABLE 等无候选事件不生成发布幂等键。
+
+### Session 2026-08-31 — Real-infrastructure integration testing
+
+- Q: 后续集成测试是否全部依赖 `application-real-infra.yml`？ → A: 只有需要验证 Nacos、Redis、Kafka 等真实组件语义的基础设施集成测试才必须激活 `real-infra` 并直接连接仓库所有者的本地虚拟机组件；Docker/Testcontainers 不是此类测试的完成前提。普通单元、契约、ArchUnit、WebTestClient 测试及 `mvn -B -ntp clean verify` 必须显式使用 `local`/`test` 并保持外部基础设施无关。真实组件测试必须使用唯一测试命名空间、只清理自身数据并分别报告每个组件结果，禁止清空共享 Redis、覆盖共享 Nacos 配置或删除非本测试 Kafka topic。
 
 ## 1. Scope
 
@@ -264,6 +268,7 @@
 - **FR-042** 领域层不得依赖 `ServerWebExchange`、Redis、Kafka、WebClient、Nacos 或 Spring Cloud Gateway 类型。
 - **FR-043** 请求主链不得包含 `Future.get()`、`Thread.sleep()`、阻塞 Feign、RestTemplate、同步 Redis 或阻塞式 Semaphore 获取。
 - **FR-044** 必须提供单元、架构、契约、集成、故障和性能测试。
+- 需要证明 Nacos、Redis、Kafka 真实协议、原子性、持久化或故障语义的基础设施集成测试，必须通过 `application-real-infra.yml`/`real-infra` profile 连接仓库所有者提供的本地虚拟机组件，并以 `mvn -B -ntp verify -Preal-infra` 作为独立于普通构建的验证门禁；Docker/Testcontainers 可作为可选替代工具，但不得成为完成这些测试的必要条件。测试数据必须使用每次运行唯一的 namespace/key prefix/dataId/topic，并只清理本次运行创建的资源；禁止 `FLUSHDB`/`FLUSHALL`、覆盖共享配置或删除共享 topic。普通 `mvn -B -ntp clean verify` 继续显式使用 `local`/`test`，不得连接外部基础设施。
 - **FR-045** 必须提供非 root 容器、Kubernetes/Helm、资源限制、HPA、PDB、NetworkPolicy、优雅停机和滚动发布配置。
 - **FR-046** CI 必须执行 Maven Verify、依赖漏洞扫描、SBOM、镜像扫描和关键性能回归。
 

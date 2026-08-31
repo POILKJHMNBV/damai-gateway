@@ -62,7 +62,17 @@ public final class RedisRuntimeSnapshotStore implements RuntimeSnapshotStore {
 
             local oldReceipt = redis.call('HGET', receipts, receiptField)
             if oldReceipt then
-              return cjson.encode({code='IDEMPOTENT_RECEIPT', receipt=cjson.decode(oldReceipt)})
+              local oldExpiry = redis.call('ZSCORE', receiptIndex, receiptField)
+              if not oldExpiry then
+                return cjson.encode({code='RECEIPT_INDEX_DAMAGED'})
+              end
+              local decodedReceipt = cjson.decode(oldReceipt)
+              if decodedReceipt.reference ~= reference
+                or tonumber(decodedReceipt.expiresAt) ~= tonumber(oldExpiry)
+                or tonumber(oldExpiry) <= nowMillis then
+                return cjson.encode({code='RECEIPT_DAMAGED'})
+              end
+              return cjson.encode({code='IDEMPOTENT_RECEIPT', receipt=decodedReceipt})
             end
 
             local currentRevision = redis.call('HGET', state, 'revision') or '0'
@@ -79,6 +89,19 @@ public final class RedisRuntimeSnapshotStore implements RuntimeSnapshotStore {
 
             if action == 'CONFLICT' then
               return cjson.encode({code='CONFLICT'})
+            end
+
+            if mode == 'ROLLBACK' then
+              local historyField = version .. ':' .. checksum
+              local retained = redis.call('HGET', history, historyField)
+              if not retained then
+                return cjson.encode({code='ROLLBACK_HISTORY_MISSING'})
+              end
+              local retainedDocument = cjson.decode(retained)
+              if retainedDocument.version ~= version or retainedDocument.checksum ~= checksum
+                or retainedDocument.rawJson ~= rawJson then
+                return cjson.encode({code='ROLLBACK_HISTORY_MISMATCH'})
+              end
             end
 
             local commitOutcome = 'COMMITTED'
@@ -122,20 +145,57 @@ public final class RedisRuntimeSnapshotStore implements RuntimeSnapshotStore {
             local receiptVersion = activeVersion
             local receiptChecksum = activeChecksum
             local receiptRawJson = activeRawJson
-            local receiptCommittedAt = activeCommittedAt
+            local receiptCommittedAt = tonumber(activeCommittedAt)
+            if not receiptCommittedAt or receiptCommittedAt < 0 then
+              return cjson.encode({code='STATE_DAMAGED'})
+            end
+            local receiptExpiresAt = nowMillis + receiptTtl
             local receipt = {
               reference=reference, outcome=commitOutcome, revision=receiptRevision,
               finalDocument={version=receiptVersion, checksum=receiptChecksum, rawJson=receiptRawJson},
-              committedAt=receiptCommittedAt}
+              committedAt=receiptCommittedAt, expiresAt=receiptExpiresAt,
+              ttlMillis=receiptTtl, maxEntries=maxReceipts}
             if redis.call('HLEN', receipts) >= maxReceipts then
               return cjson.encode({code='CAPACITY'})
             end
             redis.call('HSET', receipts, receiptField, cjson.encode(receipt))
-            redis.call('ZADD', receiptIndex, nowMillis + receiptTtl, receiptField)
+            redis.call('ZADD', receiptIndex, receiptExpiresAt, receiptField)
             local active = {
               revision=activeRevision, version=activeVersion, checksum=activeChecksum,
               rawJson=activeRawJson, committedAt=activeCommittedAt}
+            active.committedAt = receiptCommittedAt
             return cjson.encode({code=commitOutcome, active=active, receipt=receipt})
+            """, String.class);
+
+    /** 以 Redis TIME 和 expiry index 原子读取并清理逻辑过期回执。 */
+    private static final RedisScript<String> LOAD_RECEIPT_SCRIPT = RedisScript.of("""
+            local receipts = KEYS[1]
+            local receiptIndex = KEYS[2]
+            local field = ARGV[1]
+            local nowParts = redis.call('TIME')
+            local nowMillis = tonumber(nowParts[1]) * 1000 + math.floor(tonumber(nowParts[2]) / 1000)
+            local value = redis.call('HGET', receipts, field)
+            local expiry = redis.call('ZSCORE', receiptIndex, field)
+            if not value and not expiry then
+              return cjson.encode({code='MISSING'})
+            end
+            if value and not expiry then
+              return cjson.encode({code='INDEX_DAMAGED'})
+            end
+            if expiry and tonumber(expiry) <= nowMillis then
+              redis.call('HDEL', receipts, field)
+              redis.call('ZREM', receiptIndex, field)
+              return cjson.encode({code='EXPIRED'})
+            end
+            if not value then
+              redis.call('ZREM', receiptIndex, field)
+              return cjson.encode({code='RECEIPT_DAMAGED'})
+            end
+            local receipt = cjson.decode(value)
+            if tonumber(receipt.expiresAt) ~= tonumber(expiry) then
+              return cjson.encode({code='INDEX_DAMAGED'})
+            end
+            return cjson.encode({code='FOUND', receipt=receipt})
             """, String.class);
 
     /** Redis state hash 的字段名。 */
@@ -232,22 +292,16 @@ public final class RedisRuntimeSnapshotStore implements RuntimeSnapshotStore {
                                                                  ActivationCommitReceiptPolicy receiptPolicy) {
         validateCommitArguments(reference, document, receiptPolicy);
         JsonIntegrityVerifier.verify(document);
-        return loadHistoricalSnapshot(document.version(), document.checksum()).thenCompose(found -> {
-            if (found.isEmpty() || !found.get().equals(document)) {
-                return CompletableFuture.failedFuture(new RedisDataIntegrityException(
-                        "rollback document is not an exact retained history record"));
-            }
-            return commit(reference, document, "ROLLBACK", 0, receiptPolicy, 0);
-        });
+        return commit(reference, document, "ROLLBACK", 0, receiptPolicy, 0);
     }
 
     /** 以不透明引用读取原提交回执，不依赖当前 active。 */
     @Override
     public CompletionStage<Optional<SnapshotCommitReceipt>> loadCommitReceipt(ActivationCommitReference reference) {
         Objects.requireNonNull(reference, "reference must not be null");
-        return redis.opsForHash().get(receiptKey(), digest(reference.value())).toFuture()
-                .thenApply(value -> value == null ? Optional.empty()
-                        : Optional.of(codec.receipt((String) value)));
+        return redis.execute(LOAD_RECEIPT_SCRIPT, List.of(receiptKey(), receiptIndexKey()),
+                        List.of(digest(reference.value())))
+                .single().toFuture().thenApply(response -> receiptLoadResult((String) response, reference));
     }
 
     /** 读取 Redis 权威的最高已接受版本。 */
@@ -263,7 +317,9 @@ public final class RedisRuntimeSnapshotStore implements RuntimeSnapshotStore {
                                                           StoredRoutePolicyDocument document,
                                                           String mode, int maxHistoryEntries,
                                                           ActivationCommitReceiptPolicy receiptPolicy, int attempt) {
-        return readState().thenCompose(state -> historyExists(document).thenCompose(historyExists -> {
+        CompletionStage<Boolean> history = "ROLLBACK".equals(mode)
+                ? CompletableFuture.completedFuture(false) : historyExists(document);
+        return readState().thenCompose(state -> history.thenCompose(historyExists -> {
             String action = actionFor(state, document, mode, historyExists);
             List<String> keys = List.of(stateKey(), historyKey(), historyIndexKey(), receiptKey(), receiptIndexKey());
             List<String> args = List.of(
@@ -301,6 +357,15 @@ public final class RedisRuntimeSnapshotStore implements RuntimeSnapshotStore {
         if ("CONFLICT".equals(code)) {
             return CompletableFuture.completedFuture(SnapshotCommitResult.conflict());
         }
+        if ("ROLLBACK_HISTORY_MISSING".equals(code) || "ROLLBACK_HISTORY_MISMATCH".equals(code)) {
+            return CompletableFuture.failedFuture(new RedisDataIntegrityException(
+                    "rollback document is not an exact retained history record"));
+        }
+        if ("RECEIPT_INDEX_DAMAGED".equals(code) || "RECEIPT_DAMAGED".equals(code)
+                || "STATE_DAMAGED".equals(code)) {
+            return CompletableFuture.failedFuture(new RedisDataIntegrityException(
+                    "Redis runtime commit state is damaged"));
+        }
         JsonNode receiptNode = node.get("receipt");
         if (receiptNode == null) {
             throw new RedisDataIntegrityException("successful Redis commit omitted receipt");
@@ -321,9 +386,9 @@ public final class RedisRuntimeSnapshotStore implements RuntimeSnapshotStore {
             throw new RedisDataIntegrityException("successful Redis commit omitted active snapshot");
         }
         RevisionedActiveSnapshot active = new RevisionedActiveSnapshot(
-                activeNode.required("revision").longValue(), codec.scriptDocument(
+                positiveInteger(activeNode, "revision"), codec.scriptDocument(
                         object(activeNode, "version", "checksum", "rawJson")),
-                Instant.ofEpochMilli(activeNode.required("committedAt").longValue()));
+                Instant.ofEpochMilli(codec.epochMillis(activeNode, "committedAt")));
         CompletionStage<SnapshotCommitResult> result = "IDEMPOTENT".equals(code)
                 ? CompletableFuture.completedFuture(SnapshotCommitResult.idempotent(active))
                 : CompletableFuture.completedFuture(SnapshotCommitResult.committed(active));
@@ -382,7 +447,7 @@ public final class RedisRuntimeSnapshotStore implements RuntimeSnapshotStore {
             StoredRoutePolicyDocument active = new StoredRoutePolicyDocument(
                     required(values, "activeVersion"), required(values, "activeChecksum"), required(values, "activeRawJson"));
             JsonIntegrityVerifier.verify(active);
-            Instant committedAt = Instant.ofEpochMilli(Long.parseLong(required(values, "activeCommittedAt")));
+            Instant committedAt = Instant.ofEpochMilli(epochMillis(required(values, "activeCommittedAt")));
             RevisionedActiveSnapshot snapshot = new RevisionedActiveSnapshot(revision, active, committedAt);
             if (!active.version().equals(required(values, "lkgVersion"))
                     || !active.checksum().equals(required(values, "lkgChecksum"))
@@ -427,6 +492,45 @@ public final class RedisRuntimeSnapshotStore implements RuntimeSnapshotStore {
             throw new RedisDataIntegrityException("Redis script field is missing: " + field);
         }
         return value.textValue();
+    }
+
+    /** 严格解析 Redis hash 中的非负十进制 epoch-millis。 */
+    private static long epochMillis(String value) {
+        if (!value.matches("0|[1-9][0-9]*")) {
+            throw new RedisDataIntegrityException("Redis epoch-millis is not a non-negative integer");
+        }
+        try {
+            return Long.parseLong(value);
+        } catch (NumberFormatException exception) {
+            throw new RedisDataIntegrityException("Redis epoch-millis overflows long", exception);
+        }
+    }
+
+    /** 从脚本载荷读取严格正整数 revision。 */
+    private static long positiveInteger(JsonNode node, String field) {
+        JsonNode value = node.get(field);
+        if (value == null || !value.isIntegralNumber() || !value.canConvertToLong() || value.longValue() <= 0) {
+            throw new RedisDataIntegrityException("Redis script field is not a positive integer: " + field);
+        }
+        return value.longValue();
+    }
+
+    /** 解析原子回执查询结果，并验证逻辑 reference 没有被 Redis field digest 替代。 */
+    private Optional<SnapshotCommitReceipt> receiptLoadResult(String response,
+                                                               ActivationCommitReference reference) {
+        JsonNode node = codec.readTree(response);
+        String code = text(node, "code");
+        if ("MISSING".equals(code) || "EXPIRED".equals(code)) {
+            return Optional.empty();
+        }
+        if (!"FOUND".equals(code)) {
+            throw new RedisDataIntegrityException("Redis receipt or expiry index is damaged");
+        }
+        SnapshotCommitReceipt receipt = codec.scriptReceipt(node.required("receipt"));
+        if (!reference.equals(receipt.reference())) {
+            throw new RedisDataIntegrityException("Redis receipt reference mismatch");
+        }
+        return Optional.of(receipt);
     }
 
     /** 复制 active 节点为 document envelope，避免改变脚本返回树。 */

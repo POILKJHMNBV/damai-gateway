@@ -115,7 +115,7 @@
 
 | ID | Question | Resolved decision | Rationale |
 |---|---|---|---|
-| CL-040 | 测试策略？ | 单元 + ArchUnit + WebTestClient + Testcontainers + 故障测试 + k6/Gatling。 | 覆盖逻辑、边界和运行特性。 |
+| CL-040 | 测试策略？ | 单元 + ArchUnit + WebTestClient + 真实组件集成 + 故障测试 + k6/Gatling；按 CL-082，真实 Nacos/Redis/Kafka 默认通过 `real-infra` 连接本地虚拟机，Testcontainers 仅为可选替代。 | 覆盖逻辑、边界和运行特性，同时避免把 Docker 作为工作站完成门禁。 |
 | CL-041 | 阻塞检测？ | 首选 BlockHound（若与选定 Reactor 兼容）；否则使用 JFR/线程断言和静态禁止列表。 | 不把工具兼容性变成阻塞项。 |
 | CL-042 | 部署目标？ | OCI 非 root 容器 + Kubernetes/Helm。 | 生产可运维。 |
 | CL-043 | 是否需要数据库？ | 首版不需要。Redis 保存短期状态，Nacos 保存配置，Kafka 保存审计流。 | 网关无业务持久化。 |
@@ -151,3 +151,4 @@
 | CL-079 | 成功幂等完成记录如何关联提交回执？ | `StoredActivationResult` 的成功终态显式携带由 T025 application 生成的 `ActivationCommitReference`；同一引用同时传给快照原子提交和幂等 `complete`。T028 只保存/查找该引用，并在完成写入的原子操作中保证 receipt 过期时间不早于完成记录过期时间；不得由 infrastructure 重复推导 reference。 | 防止幂等完成记录无法证明其对应的提交事实，或因 receipt 提前过期导致提交后恢复失效。 |
 | CL-080 | 启动恢复如何进入 application？ | 定义 `GatewayRuntimeSnapshotRecoveryUseCase` 入站用例：读取 `RuntimeSnapshotStore.loadLastKnownGood()`，对精确 raw JSON 重新执行完整校验，按持久化 revision 更新同一个 application `GatewayRuntimeSnapshot`；不产生新 revision、receipt 或幂等记录。由 T029 生命周期协调器调用，interfaces 不依赖 `application.port.out`。 | 让启动恢复复用完整安全校验且不伪造一次发布，保持 interfaces 与持久化端口的依赖方向。 |
 | CL-081 | T029 如何生成来源事件幂等键？ | 固定 domain `damai.gateway.route-policy.source-event.v1`；对 sourceId 与精确 raw UTF-8 JSON 逐字段采用 4-byte unsigned big-endian 长度帧，整帧计算小写 SHA-256。sequence 只用于诊断，不进入键；相同来源和原文跨重启必须得到相同键，无候选状态不生成发布键。 | 消除事件重排、进程重启和 JSON 排版差异之外的歧义，并避免 source adapter 与发布幂等规则重复实现。 |
+| CL-082 | 没有 Docker 时，真实组件集成测试使用什么环境？ | 采用方案 A：只有需要验证 Nacos、Redis、Kafka 真实组件语义的基础设施集成测试才激活 `real-infra`，通过 `application-real-infra.yml` 直接连接仓库所有者的本地虚拟机组件；Docker/Testcontainers 不是完成前提。普通单元、契约、ArchUnit、WebTestClient 测试和 `clean verify` 仍显式使用 `local`/`test` 并保持外部基础设施无关。真实组件测试使用唯一命名空间且只清理自身数据，禁止清空共享 Redis、覆盖共享 Nacos 配置或删除非本测试 Kafka topic；各组件结果分别报告。 | 在无 Docker 的工作站上仍取得真实协议和原子性证据，同时保持普通构建可重复并保护共享开发基础设施。 |

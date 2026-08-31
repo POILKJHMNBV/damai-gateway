@@ -3,6 +3,7 @@ package com.damai.gateway.infrastructure.redis;
 import com.damai.gateway.application.port.out.ActivationClaimResult;
 import com.damai.gateway.application.port.out.ActivationClaimStatus;
 import com.damai.gateway.application.port.out.ActivationClaimToken;
+import com.damai.gateway.application.port.out.ActivationCommitReference;
 import com.damai.gateway.application.port.out.ActivationIdempotencyKey;
 import com.damai.gateway.application.port.out.ActivationIdempotencyPolicy;
 import com.damai.gateway.application.port.out.ActivationOperationFingerprint;
@@ -72,11 +73,15 @@ public final class RedisPolicyActivationIdempotencyStore implements PolicyActiva
     private static final RedisScript<String> COMPLETE_SCRIPT = RedisScript.of("""
             local entries = KEYS[1]
             local expiry = KEYS[2]
+            local receipts = KEYS[3]
+            local receiptIndex = KEYS[4]
             local field = ARGV[1]
             local fingerprint = ARGV[2]
             local token = ARGV[3]
             local resultJson = ARGV[4]
             local ttl = tonumber(ARGV[5])
+            local receiptField = ARGV[6]
+            local suppliedReference = ARGV[7]
             local nowParts = redis.call('TIME')
             local nowMillis = tonumber(nowParts[1]) * 1000 + math.floor(tonumber(nowParts[2]) / 1000)
             local value = redis.call('HGET', entries, field)
@@ -86,8 +91,48 @@ public final class RedisPolicyActivationIdempotencyStore implements PolicyActiva
               or tonumber(record.expiresAt) <= nowMillis then
               return 'REJECTED'
             end
-            record.result = cjson.decode(resultJson)
-            record.expiresAt = nowMillis + ttl
+            local result = cjson.decode(resultJson)
+            local completionExpiresAt = nowMillis + ttl
+            if result.reference then
+              if result.reference ~= suppliedReference or receiptField == '' then
+                return 'REFERENCE_REJECTED'
+              end
+              local receiptJson = redis.call('HGET', receipts, receiptField)
+              local receiptExpiresAt = redis.call('ZSCORE', receiptIndex, receiptField)
+              if not receiptJson or not receiptExpiresAt or tonumber(receiptExpiresAt) <= nowMillis then
+                return 'RECEIPT_REJECTED'
+              end
+              local receipt = cjson.decode(receiptJson)
+              local receiptTtl = tonumber(receipt.ttlMillis)
+              local receiptCapacity = tonumber(receipt.maxEntries)
+              if receipt.reference ~= suppliedReference
+                or tonumber(receipt.expiresAt) ~= tonumber(receiptExpiresAt)
+                or not receiptTtl or receiptTtl <= 0 or receiptTtl % 1 ~= 0
+                or not receiptCapacity or receiptCapacity <= 0 or receiptCapacity % 1 ~= 0
+                or redis.call('HLEN', receipts) > receiptCapacity
+                or ttl > receiptTtl
+                or type(receipt.revision) ~= 'number' or receipt.revision % 1 ~= 0
+                or type(receipt.committedAt) ~= 'number' or receipt.committedAt % 1 ~= 0
+                or receipt.committedAt < 0
+                or not receipt.finalDocument
+                or receipt.finalDocument.version ~= result.version
+                or receipt.finalDocument.checksum ~= result.checksum
+                or receipt.revision ~= result.revision then
+                return 'RECEIPT_REJECTED'
+              end
+              if completionExpiresAt > nowMillis + receiptTtl then
+                return 'RECEIPT_COVERAGE_REJECTED'
+              end
+              if tonumber(receiptExpiresAt) < completionExpiresAt then
+                receipt.expiresAt = completionExpiresAt
+                redis.call('HSET', receipts, receiptField, cjson.encode(receipt))
+                redis.call('ZADD', receiptIndex, completionExpiresAt, receiptField)
+              end
+            elseif suppliedReference ~= '' or receiptField ~= '' then
+              return 'REFERENCE_REJECTED'
+            end
+            record.result = result
+            record.expiresAt = completionExpiresAt
             redis.call('HSET', entries, field, cjson.encode(record))
             redis.call('ZADD', expiry, record.expiresAt, field)
             return 'OK'
@@ -153,9 +198,12 @@ public final class RedisPolicyActivationIdempotencyStore implements PolicyActiva
         Objects.requireNonNull(claimToken, "claimToken must not be null");
         Objects.requireNonNull(result, "result must not be null");
         Objects.requireNonNull(policy, "policy must not be null");
-        return redis.execute(COMPLETE_SCRIPT, List.of(entriesKey(), expiryKey()), List.of(
+        String reference = result.reference().map(ActivationCommitReference::value).orElse("");
+        String receiptField = reference.isEmpty() ? "" : digest(reference);
+        return redis.execute(COMPLETE_SCRIPT,
+                        List.of(entriesKey(), expiryKey(), receiptKey(), receiptIndexKey()), List.of(
                         digest(key.value()), fingerprint.value(), claimToken.value(), codec.activationResult(result),
-                        Long.toString(policy.completedTtl().toMillis())))
+                        Long.toString(policy.completedTtl().toMillis()), receiptField, reference))
                 .single().toFuture().thenCompose(this::requireOk);
     }
 
@@ -218,4 +266,8 @@ public final class RedisPolicyActivationIdempotencyStore implements PolicyActiva
     private String expiryKey() { return prefix + ":idempotency:index"; }
     /** fencing token 序列。 */
     private String sequenceKey() { return prefix + ":idempotency:token-sequence"; }
+    /** 与运行时快照 adapter 共享的提交回执 hash。 */
+    private String receiptKey() { return prefix + ":receipts"; }
+    /** 与运行时快照 adapter 共享的提交回执过期索引。 */
+    private String receiptIndexKey() { return prefix + ":receipts:index"; }
 }

@@ -23,11 +23,15 @@ import reactor.core.publisher.Mono;
 
 import java.nio.file.Path;
 import java.nio.file.Files;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -58,12 +62,29 @@ class RedisAdapterTest {
                 new ActivationCommitReference("receipt-reference-001"), SnapshotCommitOutcome.COMMITTED,
                 3, document, Instant.parse("2026-08-31T01:02:03Z"));
         StoredActivationResult result = new StoredActivationResult(
-                "ACTIVATED", document.version(), document.checksum(), Optional.of(3L), "POLICY_ACTIVATED",
-                receipt.committedAt());
+                "ACTIVATED", document.version(), document.checksum(), Optional.of(3L),
+                Optional.of(receipt.reference()), "POLICY_ACTIVATED", receipt.committedAt());
 
         assertThat(codec.document(codec.document(document))).isEqualTo(document);
         assertThat(codec.receipt(codec.receipt(receipt))).isEqualTo(receipt);
         assertThat(codec.activationResult(codec.readTree(codec.activationResult(result)))).isEqualTo(result);
+    }
+
+    @Test
+    void codecRejectsNonIntegerMissingNegativeAndOverflowCommittedAt() {
+        RedisRecordCodec codec = new RedisRecordCodec(MAPPER);
+        StoredRoutePolicyDocument document = document("1.0.0", "strict-time");
+        String prefix = "{\"reference\":\"strict-time-reference\",\"outcome\":\"COMMITTED\","
+                + "\"revision\":1,\"finalDocument\":" + codec.document(document) + ",\"committedAt\":";
+
+        for (String invalid : List.of("\"1756598400000\"", "1756598400000.5", "-1",
+                "9223372036854775808")) {
+            assertThatThrownBy(() -> codec.receipt(prefix + invalid + "}"))
+                    .isInstanceOf(RedisDataIntegrityException.class);
+        }
+        assertThatThrownBy(() -> codec.receipt(prefix.substring(0, prefix.length() - "\"committedAt\":".length())
+                + "}"))
+                .isInstanceOf(RedisDataIntegrityException.class);
     }
 
     @Test
@@ -100,8 +121,9 @@ class RedisAdapterTest {
         SnapshotCommitReceipt receipt = new SnapshotCommitReceipt(
                 new ActivationCommitReference("receipt-reference-002"), SnapshotCommitOutcome.COMMITTED,
                 4, document, snapshot.committedAt());
-        when(hash.get(eq("test:receipts"), any(String.class)))
-                .thenReturn(Mono.just(new RedisRecordCodec(MAPPER).receipt(receipt)));
+        when(redis.execute(any(), anyList(), anyList())).thenReturn(Flux.just(
+                "{\"code\":\"FOUND\",\"receipt\":"
+                        + new RedisRecordCodec(MAPPER).receipt(receipt) + "}"));
         when(hash.get("test:state", "highestVersion")).thenReturn(Mono.just("1.0.0"));
 
         RedisRuntimeStoreProperties properties = properties();
@@ -173,8 +195,9 @@ class RedisAdapterTest {
         assertThat(claimed.claimToken()).isPresent();
 
         StoredActivationResult result = new StoredActivationResult(
-                "ACTIVATED", "1.0.0", "b".repeat(64), Optional.of(1L), "POLICY_ACTIVATED",
-                Instant.parse("2026-08-31T00:00:00Z"));
+                "ACTIVATED", "1.0.0", "b".repeat(64), Optional.of(1L),
+                Optional.of(new ActivationCommitReference("adapter-complete-reference")),
+                "POLICY_ACTIVATED", Instant.parse("2026-08-31T00:00:00Z"));
         when(redis.execute(any(), anyList(), anyList())).thenReturn(Flux.just("OK"));
         assertThat(await(store.complete(new ActivationIdempotencyKey("adapter-key"),
                 new ActivationOperationFingerprint("a".repeat(64)), claimed.claimToken().orElseThrow(),
@@ -189,7 +212,8 @@ class RedisAdapterTest {
         ReactiveStringRedisTemplate redis = mock(ReactiveStringRedisTemplate.class);
         String completed = "{\"status\":\"COMPLETED\",\"result\":{\"outcome\":\"ACTIVATED\","
                 + "\"version\":\"1.0.0\",\"checksum\":\"" + "c".repeat(64)
-                + "\",\"revision\":1,\"decisionCode\":\"POLICY_ACTIVATED\","
+                + "\",\"revision\":1,\"reference\":\"completed-reference-001\","
+                + "\"decisionCode\":\"POLICY_ACTIVATED\","
                 + "\"completedAt\":\"2026-08-31T00:00:00Z\"}}";
         when(redis.execute(any(), anyList(), anyList())).thenReturn(
                 Flux.just("{\"status\":\"IN_PROGRESS\"}"),
@@ -233,6 +257,46 @@ class RedisAdapterTest {
         assertThat(properties.isEnabled()).isTrue();
         assertThat(properties.getMaxCommitRetries()).isEqualTo(4);
         assertThat(new RedisCapacityException("bounded")).hasMessage("bounded");
+    }
+
+    @Test
+    void mirrorAcceptsExactLimitRejectsOneExtraByteAndCleansTemporaryFiles() throws Exception {
+        Path mirrorPath = temporaryDirectory.resolve("bounded-lkg.json");
+        IntegrityCheckedLkgMirror mirror = new IntegrityCheckedLkgMirror(MAPPER, mirrorPath);
+        await(mirror.write(new RevisionedActiveSnapshot(
+                1, document("1.0.0", "bounded"), Instant.parse("2026-08-31T00:00:01Z"))));
+        byte[] valid = Files.readAllBytes(mirrorPath);
+        byte[] exact = java.util.Arrays.copyOf(valid, IntegrityCheckedLkgMirror.MAX_MIRROR_BYTES);
+        java.util.Arrays.fill(exact, valid.length, exact.length, (byte) ' ');
+        Files.write(mirrorPath, exact);
+        assertThat(await(mirror.load())).isPresent();
+
+        Files.write(mirrorPath, java.util.Arrays.copyOf(exact, exact.length + 1));
+        assertThatThrownBy(() -> await(mirror.load()))
+                .hasRootCauseInstanceOf(RedisDataIntegrityException.class);
+        try (var files = Files.list(temporaryDirectory)) {
+            assertThat(files.map(path -> path.getFileName().toString())
+                    .filter(name -> name.contains(".tmp"))).isEmpty();
+        }
+    }
+
+    @Test
+    void concurrentMirrorWritesCanOnlyLeaveHighestRevision() {
+        Path mirrorPath = temporaryDirectory.resolve("concurrent-lkg.json");
+        IntegrityCheckedLkgMirror mirror = new IntegrityCheckedLkgMirror(MAPPER, mirrorPath);
+        List<Integer> revisions = new ArrayList<>(java.util.stream.IntStream.rangeClosed(1, 24)
+                .boxed().toList());
+        Collections.shuffle(revisions, new java.util.Random(28));
+        CompletableFuture<?>[] writes = revisions.stream()
+                .map(revision -> mirror.write(new RevisionedActiveSnapshot(
+                        revision, document("1.0." + revision, "mirror-" + revision),
+                        Instant.ofEpochMilli(1_756_598_400_000L + revision))))
+                .map(CompletionStage::toCompletableFuture)
+                .toArray(CompletableFuture[]::new);
+        CompletableFuture.allOf(writes).join();
+
+        assertThat(await(mirror.load())).get().extracting(RevisionedActiveSnapshot::revision)
+                .isEqualTo(24L);
     }
 
     @Test

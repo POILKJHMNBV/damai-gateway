@@ -17,7 +17,7 @@
 - **Events**: Kafka reactive/non-blocking producer integration
 - **Resilience**: Spring Cloud CircuitBreaker + Resilience4j Reactor
 - **Observability**: Micrometer, Prometheus, Micrometer Tracing/OpenTelemetry OTLP, structured JSON logs
-- **Testing**: JUnit 5, Reactor Test, WebTestClient, ArchUnit, Testcontainers, WireMock/MockWebServer, k6/Gatling
+- **Testing**: JUnit 5, Reactor Test, WebTestClient, ArchUnit, `real-infra` 本地虚拟机真实组件集成测试，WireMock/MockWebServer, k6/Gatling；Testcontainers 仅为可选替代，不是本工作站完成真实组件测试的前提
 - **Deployment**: OCI container, Kubernetes + Helm
 - **Project type**: Standalone web service, single deployable artifact
 
@@ -175,7 +175,7 @@ Filter 顺序必须用常量和架构测试固定：
   每个字段用精确 UTF-8 字节加 4-byte unsigned big-endian 长度前缀编码，整帧 SHA-256 输出小写
   十六进制键；sequence 只用于诊断，不进入键。相同 sourceId 与精确原文跨重启必须得到相同
   键；无候选状态不生成发布键。
-- 普通 `mvn -B -ntp clean verify` 必须保持外部基础设施无关；真实组件验证不得成为普通构建的隐式依赖。
+- 普通 `mvn -B -ntp clean verify` 必须显式使用 `local`/`test` 并保持外部基础设施无关；需要证明 Nacos、Redis、Kafka 真实协议、原子性、持久化或故障语义的基础设施 slice，必须另行运行 `mvn -B -ntp verify -Preal-infra`，通过 `application-real-infra.yml` 连接仓库所有者的本地虚拟机组件。Docker/Testcontainers 仅为可选替代，不是完成门禁。真实组件测试必须使用唯一 namespace/key prefix/dataId/topic，只清理自身创建的数据并分别报告组件结果，禁止清空共享 Redis、覆盖共享 Nacos 配置或删除共享 topic。
 
 ### 6.4 Phase 3 provider → consumer contract matrix
 
@@ -320,9 +320,9 @@ T030–T032 最后生成显式 RouteDefinition、提供旧路径配置示例并�
 ### Integration
 
 - WebTestClient + mock downstream。
-- Redis/Kafka Testcontainers。
+- Redis/Kafka 真实组件测试默认使用 `real-infra` 本地虚拟机；Testcontainers 仅在环境具备时作为可选替代。
 - JWT/JWK 测试服务器。
-- Nacos config/discovery 集成或容器测试。
+- Nacos config/discovery 默认通过 `real-infra` 本地虚拟机集成测试；容器测试仅为可选替代。
 - streaming/WebSocket/SSE 不聚合。
 
 ### Fault

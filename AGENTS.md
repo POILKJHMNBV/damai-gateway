@@ -102,13 +102,15 @@ Use Reactor cancellation/finalization semantics for resource release. Any CPU-he
 - The repository owner requires `application.yml` to default to `real-infra` for workstation development. Ordinary build tests MUST explicitly select `local` or `test` and remain independent of external infrastructure.
 - Treat those defaults as development-only. Environment variables may override them; production profiles and deployment assets must use Secret references.
 - `mvn -B -ntp clean verify` must remain independent of external infrastructure.
-- Run `mvn -B -ntp verify -Preal-infra` only when real-component validation is in scope; report each component's result separately.
+- When Nacos, Redis or Kafka real protocol, atomicity, persistence or failure semantics are in scope, run `mvn -B -ntp verify -Preal-infra` with `application-real-infra.yml` against the repository owner's local-VM components; report each component's result separately.
+- Docker and Testcontainers are optional alternatives for real-component integration tests in this repository, not completion prerequisites when the configured local-VM components are available.
+- Real-component tests must use a unique namespace, key prefix, data ID or topic per run and clean up only resources created by that run. Never use `FLUSHDB`/`FLUSHALL`, overwrite shared Nacos configuration or delete Kafka topics not created by the test.
 
 Every behavior change requires the narrowest useful test:
 
 - Domain policy: unit test.
 - Filter/handler: `WebTestClient` test.
-- Adapter: integration test, preferably Testcontainers where appropriate.
+- Adapter: integration test; infrastructure adapters that require real Nacos, Redis or Kafka semantics use the `real-infra` local-VM components by default, with Testcontainers only as an optional alternative.
 - Package/dependency change: ArchUnit rule.
 - Legacy protocol: golden test vector.
 - Filter ordering: explicit order test.

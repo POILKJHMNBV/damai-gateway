@@ -76,8 +76,8 @@ final class RedisRecordCodec {
             return new SnapshotCommitReceipt(
                     new ActivationCommitReference(required(node, "reference")),
                     SnapshotCommitOutcome.valueOf(required(node, "outcome")),
-                    node.required("revision").longValue(), document,
-                    Instant.ofEpochMilli(node.required("committedAt").longValue()));
+                    positiveInteger(node, "revision"), document,
+                    Instant.ofEpochMilli(epochMillis(node, "committedAt")));
         } catch (RedisDataIntegrityException exception) {
             throw exception;
         } catch (Exception exception) {
@@ -92,6 +92,7 @@ final class RedisRecordCodec {
         node.put("version", value.version());
         node.put("checksum", value.checksum());
         value.revision().ifPresent(revision -> node.put("revision", revision));
+        value.reference().ifPresent(reference -> node.put("reference", reference.value()));
         node.put("decisionCode", value.decisionCode());
         node.put("completedAt", value.completedAt().toString());
         return write(node);
@@ -101,9 +102,13 @@ final class RedisRecordCodec {
     StoredActivationResult activationResult(JsonNode node) {
         try {
             JsonNode revision = node.get("revision");
+            JsonNode reference = node.get("reference");
             return new StoredActivationResult(
                     required(node, "outcome"), nullable(node, "version"), nullable(node, "checksum"),
-                    revision == null || revision.isNull() ? Optional.empty() : Optional.of(revision.longValue()),
+                    revision == null || revision.isNull()
+                            ? Optional.empty() : Optional.of(positiveInteger(node, "revision")),
+                    reference == null || reference.isNull()
+                            ? Optional.empty() : Optional.of(new ActivationCommitReference(required(node, "reference"))),
                     required(node, "decisionCode"), Instant.parse(required(node, "completedAt")));
         } catch (Exception exception) {
             throw new RedisDataIntegrityException("activation result is damaged", exception);
@@ -137,6 +142,30 @@ final class RedisRecordCodec {
     /** 读取幂等脚本中的 fingerprint 字段。 */
     ActivationOperationFingerprint fingerprint(JsonNode node) {
         return new ActivationOperationFingerprint(required(node, "fingerprint"));
+    }
+
+    /**
+     * 严格读取 epoch-millis 整数；文本、小数、缺失、负数和超出 long 的值都视为损坏。
+     */
+    long epochMillis(JsonNode node, String field) {
+        JsonNode value = node.get(field);
+        if (value == null || !value.isIntegralNumber() || !value.canConvertToLong()) {
+            throw new RedisDataIntegrityException("Redis record field is not an integer epoch-millis: " + field);
+        }
+        long millis = value.longValue();
+        if (millis < 0) {
+            throw new RedisDataIntegrityException("Redis record epoch-millis is negative: " + field);
+        }
+        return millis;
+    }
+
+    /** 读取必须为正且可精确表示为 long 的 JSON 整数。 */
+    private static long positiveInteger(JsonNode node, String field) {
+        JsonNode value = node.get(field);
+        if (value == null || !value.isIntegralNumber() || !value.canConvertToLong() || value.longValue() <= 0) {
+            throw new RedisDataIntegrityException("Redis record field is not a positive integer: " + field);
+        }
+        return value.longValue();
     }
 
     /** 读取安全 JSON 字符串字段。 */

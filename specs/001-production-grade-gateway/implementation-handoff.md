@@ -31,6 +31,7 @@ specs/001-production-grade-gateway/
 - 激活幂等存储必须原子绑定精确操作指纹并设置有限 lease/TTL/条目上限，每次 claim/reclaim 生成新 fencing token，complete/release 必须拒绝旧 token。`ValidatedRoutePolicyDocument` 构造器与签发入口保持 package-private。`ReleaseTarget.versionLabel` 可选，traffic/canary map key 必须等于内部 policyId；没有经批准的内部场景时拒绝 CONNECT/TRACE。
 - Draft 2020-12 schema validator 必须显式开启 format assertion；不得把 date-time、URI 等 format 只当注解。
 - `DomainLimits`、领域构造器与 route-policy schema 的资源硬上限必须一致，adapter 不得放宽；审计主体/IP 只能使用版本化 HMAC-SHA-256 伪名值对象；按仓库所有者决定，默认 profile 保持 real-infra 供工作站真实组件开发，普通构建测试必须显式使用 local/test，生产必须显式使用 prod 且不得继承开发值。
+- 采用 CL-082 方案 A：需要验证 Nacos、Redis、Kafka 真实协议、原子性、持久化或故障语义的基础设施集成测试必须启用 `real-infra`，通过 `application-real-infra.yml` 直连仓库所有者的本地虚拟机组件；Docker/Testcontainers 仅为可选替代，不是完成前提。普通单元、契约、ArchUnit、WebTestClient 测试及 `mvn -B -ntp clean verify` 继续显式使用 local/test 并保持外部基础设施无关。真实组件测试使用唯一 namespace/key prefix/dataId/topic，只清理自身创建的数据，禁止清空共享 Redis、覆盖共享 Nacos 配置或删除共享 topic；运行 `mvn -B -ntp verify -Preal-infra` 后分别报告各组件结果。
 - 对明确指定的多个 task，遵守 tasks.md 的依赖和顺序。
 - `[RELEASE]` task 不属于常规开发默认范围，只有用户明确要求发布准入时才执行；`[DEV-GATE]` 不得因发布任务延期而跳过。
 - 每完成一项，在 tasks.md 中将对应复选框改为 [x]。

@@ -19,6 +19,7 @@ import java.nio.file.StandardOpenOption;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 
 /**
@@ -30,7 +31,7 @@ import java.util.concurrent.CompletionStage;
 final class IntegrityCheckedLkgMirror {
 
     /** 镜像文件的最大总字节数，避免损坏文件触发无界分配。 */
-    private static final int MAX_MIRROR_BYTES = StoredRoutePolicyDocument.MAX_UTF8_BYTES + 4096;
+    static final int MAX_MIRROR_BYTES = StoredRoutePolicyDocument.MAX_UTF8_BYTES + 4096;
     /** 本地镜像 envelope 的 JSON mapper。 */
     private final ObjectMapper mapper;
     /** 镜像最终路径；该路径由 T028 专用。 */
@@ -39,6 +40,8 @@ final class IntegrityCheckedLkgMirror {
     private final Path parentDirectory;
     /** 已在构造阶段确认非空的临时文件名，避免写入阶段重复解引用可空 Path 名称。 */
     private final String temporaryFileName;
+    /** 同一镜像实例的写入队列；保证乱序异步完成不能让旧 revision 覆盖新 revision。 */
+    private CompletableFuture<Void> writeTail = CompletableFuture.completedFuture(null);
 
     /** 创建独立的 LKG 镜像访问器。 */
     IntegrityCheckedLkgMirror(ObjectMapper mapper, Path path) {
@@ -60,14 +63,46 @@ final class IntegrityCheckedLkgMirror {
      * @param snapshot Redis 已确认的活动快照
      * @return 写入完成信号；失败不改变 Redis 权威事实
      */
-        CompletionStage<Void> write(RevisionedActiveSnapshot snapshot) {
+    synchronized CompletionStage<Void> write(RevisionedActiveSnapshot snapshot) {
+        if (snapshot == null) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException("snapshot must not be null"));
+        }
+        // 即使前一次镜像失败也继续接纳后续 Redis 事实；失败只影响灾备文件，不回滚权威状态。
+        writeTail = writeTail.handle((ignored, failure) -> null)
+                .thenCompose(ignored -> writeIfNewer(snapshot)).toCompletableFuture();
+        return writeTail;
+    }
+
+    /** 串行比较当前 revision，只允许更高 revision 进入唯一临时文件写入流程。 */
+    private CompletionStage<Void> writeIfNewer(RevisionedActiveSnapshot snapshot) {
+        return load().handle((existing, failure) -> failure == null ? existing : Optional.<RevisionedActiveSnapshot>empty())
+                .thenCompose(existing -> existing.isPresent() && existing.get().revision() >= snapshot.revision()
+                        ? CompletableFuture.completedFuture(null) : writeEnvelope(snapshot));
+    }
+
+    /** 使用同目录唯一临时文件写入并在所有完成路径尝试清理。 */
+    private CompletionStage<Void> writeEnvelope(RevisionedActiveSnapshot snapshot) {
+        Path temporary = null;
         try {
             Files.createDirectories(parentDirectory);
-            String payload = envelope(snapshot);
-            Path temporary = path.resolveSibling(temporaryFileName);
-            return writeAsync(temporary, payload.getBytes(StandardCharsets.UTF_8))
-                    .thenRun(() -> moveIntoPlace(temporary));
+            byte[] content = envelope(snapshot).getBytes(StandardCharsets.UTF_8);
+            if (content.length > MAX_MIRROR_BYTES) {
+                return CompletableFuture.failedFuture(
+                        new RedisDataIntegrityException("LKG mirror exceeds size limit"));
+            }
+            temporary = Files.createTempFile(parentDirectory, temporaryFileName + ".", ".tmp");
+            Path uniqueTemporary = temporary;
+            return writeAsync(uniqueTemporary, content)
+                    .thenRun(() -> moveIntoPlace(uniqueTemporary))
+                    .handle((ignored, failure) -> {
+                        deleteTemporary(uniqueTemporary);
+                        if (failure != null) {
+                            throw new CompletionException(failure);
+                        }
+                        return null;
+                    });
         } catch (IOException exception) {
+            deleteTemporary(temporary);
             return CompletableFuture.failedFuture(exception);
         }
     }
@@ -137,7 +172,9 @@ final class IntegrityCheckedLkgMirror {
     /** 分块读取并在超过上限时拒绝。 */
     private void readChunk(AsynchronousFileChannel channel, ByteArrayOutputStream bytes,
                            long position, CompletableFuture<String> result) {
-        ByteBuffer buffer = ByteBuffer.allocate(Math.min(8192, MAX_MIRROR_BYTES - bytes.size()));
+        int remaining = MAX_MIRROR_BYTES - bytes.size();
+        // 已恰好读满上限时再探测 1 字节：EOF 正常结束，任何额外字节都按超限拒绝。
+        ByteBuffer buffer = ByteBuffer.allocate(remaining == 0 ? 1 : Math.min(8192, remaining));
         channel.read(buffer, position, null, new CompletionHandler<>() {
             @Override
             public void completed(Integer count, Object ignored) {
@@ -221,6 +258,18 @@ final class IntegrityCheckedLkgMirror {
             }
         } catch (IOException exception) {
             throw new RedisDataIntegrityException("LKG mirror replacement failed", exception);
+        }
+    }
+
+    /** 尽力清理由本次写入创建的唯一临时文件，不触碰其他并发写入文件。 */
+    private static void deleteTemporary(Path temporary) {
+        if (temporary == null) {
+            return;
+        }
+        try {
+            Files.deleteIfExists(temporary);
+        } catch (IOException ignored) {
+            // 镜像失败已经由主完成信号报告；清理失败不能覆盖更具体的写入诊断。
         }
     }
 
