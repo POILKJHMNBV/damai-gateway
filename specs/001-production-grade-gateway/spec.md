@@ -2,7 +2,7 @@
 
 **Feature Branch**: `001-production-grade-gateway`  
 **Created**: 2026-08-25  
-**Status**: Phase 3 T022–T026 complete; T025 ambiguous-commit and T026 source-lifecycle remediation complete; T027 and later deferred
+**Status**: Phase 3 T022–T028 complete; T025 ambiguous-commit, T026/T027 source lifecycle and T028 Redis persistence remediation complete; T029 and later deferred
 **Input**: 从零实现一个生产级 API Gateway，保留原网关的路由、服务发现、渠道验签、报文加解密、登录校验、接口限流、灰度路由、审计、文档聚合等能力；补齐现代网关常用能力；消除旧实现中的安全绕过、阻塞调用、ThreadLocal、错误限流、过度聚合响应体、错误 HTTP 语义等问题。
 
 ## Clarifications

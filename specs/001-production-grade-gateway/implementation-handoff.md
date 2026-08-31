@@ -64,7 +64,7 @@ active document，幂等命中复用既有 revision；冲突结果不携带 snap
 `CompletionStage` 端口、不可变结果类型、契约测试和 ArchUnit 证据，没有创建 adapter，
 也没有实施 T025/T028。
 
-T025、T026 已完成并收口歧义提交、Nacos 生命周期与 source-event 接缝；T027 及后续任务仍未实施。T025 未实现真实持久化 adapter，T028 不得重新实现应用编排。
+T025、T026、T027、T028 已完成并收口歧义提交、Nacos/local source 生命周期、source-event 接缝与真实 Redis 持久化 adapter；T029 及后续任务仍未实施。T028 未重新实现 T025 应用编排。
 
 2026-08-30 已按编号重新打开并完成 T017/T018 的 T025 前置契约收口。T017 新增纯 Java
 `ActivationCommitReference`、`ActivationCommitReceiptPolicy`、`SnapshotCommitReceipt`，

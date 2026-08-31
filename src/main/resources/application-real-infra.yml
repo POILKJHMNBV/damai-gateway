@@ -30,6 +30,11 @@ spring:
 
 damai:
   gateway:
+    runtime-store:
+      enabled: true
+      key-prefix: ${REDIS_RUNTIME_KEY_PREFIX:damai:gateway:runtime:v1}
+      lkg-mirror-path: ${DAMAI_RUNTIME_LKG_MIRROR_PATH:data/damai-gateway/runtime-lkg.json}
+      max-commit-retries: ${DAMAI_RUNTIME_MAX_COMMIT_RETRIES:3}
     route-policy:
       nacos:
         data-id: ${NACOS_ROUTE_POLICY_DATA_ID:damai-gateway-route-policy.json}

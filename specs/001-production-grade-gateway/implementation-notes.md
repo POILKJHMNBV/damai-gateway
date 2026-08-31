@@ -419,3 +419,37 @@ JCS 算法、激活/水位/幂等、Nacos、持久化或 RouteDefinition。
 - 最终 `mvn -B -ntp clean verify`：**PASS**；104 tests，0 failure/error/skipped；JaCoCo 行覆盖率
   门禁、Spotless 和 SpotBugs 全部通过。
 - 未实施 T028/T029 或其他相邻任务；未 commit、未 push、未运行 `$speckit-converge`。
+
+## 2026-08-31 — T028 Redis runtime persistence adapters
+
+本次严格只实施 T028，未进入 T029 或其他相邻任务：
+
+- 新增 `infrastructure.redis.RedisRuntimeSnapshotStore`：PUBLISH/ROLLBACK 使用单次 Redis Lua
+  脚本作为唯一线性化点，state、有限 history、active/LKG 指针、最高版本水位和 commit
+  receipt 在同一脚本中更新；PUBLISH/ROLLBACK 共用严格递增 revision，幂等命中复用既有
+  revision/`committedAt`，ROLLBACK 不修改最高水位。Redis receipt 以独立 reference field
+  保存原 outcome、revision、最终文档和持久化 epoch millis，后续 active 推进后仍可按
+  reference 精确恢复。
+- 新增 `infrastructure.redis.RedisPolicyActivationIdempotencyStore`：claim/reclaim、complete、
+  release 均由 Lua 原子执行；幂等键只以 SHA-256 field 保存，lease/完成 TTL/最大条目数均有
+  硬上限，Redis 生成新的 fencing token，旧 token 的 complete/release 被拒绝。容量耗尽只
+  拒绝，不驱逐有效记录；receipt 与完成记录使用不短于完成 TTL 的有界保留策略。
+- 新增 `IntegrityCheckedLkgMirror`：使用与 T027 静态 source 不同的
+  `data/damai-gateway/runtime-lkg.json` 默认路径，异步分块读写、完整性 envelope、摘要验证
+  与临时文件替换；仅在 Redis 连接类读取失败时作为启动灾备，不参与 revision 或生效顺序。
+  `JsonIntegrityVerifier` 只做存储损坏/重复键/尾随 token/checksum 检查，不重复 T025 校验或
+  发布编排。
+- 增加显式启用的 Spring 配置，仅 `real-infra` 注册真实 adapter；`local`/`test` 保持外部
+  基础设施隔离。`RedisAdapterTest` 覆盖 codec、receipt、空/损坏 state、脚本结果、容量、
+  LKG 和 token 状态；`RedisRuntimeStoreIT` 使用 Redis Testcontainers 覆盖并发共享 revision、
+  rollback 水位、receipt replay、容量拒绝和旧 fencing token。当前工作站未安装 Docker，因此
+  Testcontainers IT 仅完成编译，未宣称真实容器运行通过。
+
+### Validation evidence
+
+- T028 定向 `RedisAdapterTest`：11 tests，0 failure/error/skipped；全量普通测试：115 tests，
+  0 failure/error/skipped。
+- `mvn -B -ntp verify`：通过 Java 17/Maven Enforcer、JaCoCo 85% 行覆盖率、Spotless 和
+  SpotBugs 0 bugs；Testcontainers IT 未纳入普通 verify，且因本机无 Docker 未执行。
+- 本地 `docker` 命令不可用；未运行 `verify -Preal-infra`，因此不新增真实 Redis 连通性声明。
+- T029 及后续任务保持未完成；未 commit、未 push、未运行 `$speckit-converge`。
