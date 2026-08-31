@@ -66,6 +66,8 @@ class RoutePolicyPublicationServiceTest {
             assertThat(snapshot.version()).isEqualTo("1.2.3");
             assertThat(snapshot.revision()).isEqualTo(1L);
         });
+        assertThat(runtime.lastCommitReference).isNotNull();
+        assertThat(idempotency.lastCompletedResult.reference()).containsSame(runtime.lastCommitReference);
     }
 
     @Test
@@ -115,8 +117,11 @@ class RoutePolicyPublicationServiceTest {
         PublishRoutePolicyCommand command = publish("publish-008", "1.2.3");
 
         RoutePolicyPublicationResult first = await(service.publish(command));
+        StoredActivationResult firstStored = idempotency.lastCompletedResult;
         RoutePolicyPublicationResult replay = await(service.publish(command));
         assertThat(replay).isEqualTo(first);
+        assertThat(idempotency.lastCompletedResult).isSameAs(firstStored);
+        assertThat(firstStored.reference()).isNotEmpty();
 
         idempotency.failNextComplete = true;
         PublishRoutePolicyCommand receiptCommand = publish("publish-009", "1.3.0");
@@ -148,6 +153,7 @@ class RoutePolicyPublicationServiceTest {
         assertThat(replay).isEqualTo(recovered);
         assertThat(runtime.commitPublicationCalls).isEqualTo(1);
         assertThat(idempotency.releaseCalls).isZero();
+        assertThat(idempotency.lastCompletedResult.reference()).contains(runtime.referenceForRevision(1L));
     }
 
     @Test
@@ -271,6 +277,7 @@ class RoutePolicyPublicationServiceTest {
         private String highestVersion;
         private int commitPublicationCalls;
         private int commitRollbackCalls;
+        private ActivationCommitReference lastCommitReference;
         private CompletableFuture<Optional<String>> highestGate;
         private boolean returnOlderRevisionOnce;
         private boolean failAfterCommitOnce;
@@ -293,6 +300,7 @@ class RoutePolicyPublicationServiceTest {
                 ActivationCommitReference reference, StoredRoutePolicyDocument document, int maxHistoryEntries,
                 ActivationCommitReceiptPolicy receiptPolicy) {
             commitPublicationCalls++;
+            lastCommitReference = reference;
             if (failCommitWithoutReceiptOnce) {
                 failCommitWithoutReceiptOnce = false;
                 return CompletableFuture.failedFuture(new IllegalStateException("commit outcome unknown"));
@@ -318,6 +326,7 @@ class RoutePolicyPublicationServiceTest {
                 ActivationCommitReference reference, StoredRoutePolicyDocument document,
                 ActivationCommitReceiptPolicy receiptPolicy) {
             commitRollbackCalls++;
+            lastCommitReference = reference;
             SnapshotCommitResult result = active != null && active.activeDocument().equals(document)
                     ? SnapshotCommitResult.idempotent(active)
                     : commit(reference, document, SnapshotCommitOutcome.COMMITTED);
@@ -364,6 +373,14 @@ class RoutePolicyPublicationServiceTest {
         private StoredRoutePolicyDocument document(String version) {
             return history.values().stream().filter(document -> document.version().equals(version)).findFirst().orElseThrow();
         }
+
+        private ActivationCommitReference referenceForRevision(long expectedRevision) {
+            return receipts.entrySet().stream()
+                    .filter(entry -> entry.getValue().revision() == expectedRevision)
+                    .map(Map.Entry::getKey)
+                    .findFirst()
+                    .orElseThrow();
+        }
     }
 
     /** 线程安全的幂等 fake；记录 fencing token、完成记录和安全 release 次数。 */
@@ -372,6 +389,7 @@ class RoutePolicyPublicationServiceTest {
         private long tokenSequence;
         private int releaseCalls;
         private boolean failNextComplete;
+        private StoredActivationResult lastCompletedResult;
 
         @Override
         public synchronized CompletionStage<ActivationClaimResult> claim(
@@ -405,6 +423,7 @@ class RoutePolicyPublicationServiceTest {
             if (entry == null || !entry.fingerprint().equals(fingerprint) || !entry.token().equals(token)) {
                 return CompletableFuture.failedFuture(new IllegalStateException("fencing token rejected"));
             }
+            lastCompletedResult = result;
             entries.put(key.value(), new Entry(fingerprint, token, result));
             return completed(null);
         }

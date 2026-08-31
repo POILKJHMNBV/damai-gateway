@@ -3,6 +3,9 @@ package com.damai.gateway.application.service.routing;
 import com.damai.gateway.application.model.GatewayRuntimeSnapshot;
 import com.damai.gateway.application.port.in.routing.ActivationOutcome;
 import com.damai.gateway.application.port.in.routing.GatewayRuntimeSnapshotQuery;
+import com.damai.gateway.application.port.in.routing.GatewayRuntimeSnapshotRecoveryResult;
+import com.damai.gateway.application.port.in.routing.GatewayRuntimeSnapshotRecoveryStatus;
+import com.damai.gateway.application.port.in.routing.GatewayRuntimeSnapshotRecoveryUseCase;
 import com.damai.gateway.application.port.in.routing.IdempotencyKey;
 import com.damai.gateway.application.port.in.routing.PolicyViolation;
 import com.damai.gateway.application.port.in.routing.PublishRoutePolicyCommand;
@@ -35,6 +38,9 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -47,7 +53,7 @@ import java.util.concurrent.atomic.AtomicReference;
  * revision，并且把最终活动文档重新校验后构造成应用读模型。真实存储实现留在 T028。</p>
  */
 public final class RoutePolicyPublicationService
-        implements RoutePolicyPublicationUseCase, GatewayRuntimeSnapshotQuery {
+        implements RoutePolicyPublicationUseCase, GatewayRuntimeSnapshotQuery, GatewayRuntimeSnapshotRecoveryUseCase {
 
     /** 完整 schema/语义/JCS 校验服务；它是签发可信文档的唯一入口。 */
     private final RoutePolicyValidationService validationService;
@@ -65,6 +71,11 @@ public final class RoutePolicyPublicationService
     private final Clock clock;
     /** 进程内当前快照；空值明确表示应用尚未完成首次激活。 */
     private final AtomicReference<GatewayRuntimeSnapshot> runtimeSnapshot = new AtomicReference<>();
+    /**
+     * 同一进程内未完成操作到不透明引用的有界关联；只辅助歧义提交对账，不是持久化事实来源。
+     * T028 的真实 store 仍负责 reference 跨重启关联。
+     */
+    private final Map<ActivationCorrelation, ActivationCommitReference> pendingReferences = new LinkedHashMap<>();
 
     /** 使用规范默认边界创建发布服务。 */
     public RoutePolicyPublicationService(
@@ -157,28 +168,66 @@ public final class RoutePolicyPublicationService
         return Optional.ofNullable(runtimeSnapshot.get());
     }
 
-    /** 仅在持久化 revision 严格更高时替换进程内快照，回滚不受 SemVer 高低影响。 */
-    private void publishRuntimeSnapshot(RevisionedActiveSnapshot persisted, ValidatedRoutePolicyDocument document) {
+    /**
+     * 从 LKG 只读恢复当前 application 持有的同一个运行时快照。
+     *
+     * <p>恢复只调用 loadLastKnownGood；校验失败、陈旧数据和存储异常均转换成有界结果，
+     * 不触发任何提交、receipt、revision 或幂等写操作。</p>
+     */
+    @Override
+    public CompletionStage<GatewayRuntimeSnapshotRecoveryResult> recoverLastKnownGood() {
+        try {
+            return snapshotStore.loadLastKnownGood().handle((stored, failure) -> {
+                if (failure != null || stored == null) {
+                    return recoveryResult(GatewayRuntimeSnapshotRecoveryStatus.STORE_UNAVAILABLE);
+                }
+                if (stored.isEmpty()) {
+                    return recoveryResult(GatewayRuntimeSnapshotRecoveryStatus.EMPTY);
+                }
+                RevisionedActiveSnapshot persisted = stored.orElseThrow();
+                try {
+                    // 持久化 raw JSON 仍是不可信输入，必须重新走 schema、语义、映射和 JCS/checksum 全链路。
+                    ValidatedRoutePolicyDocument document = validateStoredDocument(persisted.activeDocument());
+                    return installRuntimeSnapshot(persisted, document)
+                            ? GatewayRuntimeSnapshotRecoveryResult.recovered(persisted.revision())
+                            : recoveryResult(GatewayRuntimeSnapshotRecoveryStatus.STALE);
+                } catch (RuntimeException invalidSnapshot) {
+                    return recoveryResult(GatewayRuntimeSnapshotRecoveryStatus.INVALID);
+                }
+            });
+        } catch (RuntimeException storeFailure) {
+            return completed(recoveryResult(GatewayRuntimeSnapshotRecoveryStatus.STORE_UNAVAILABLE));
+        }
+    }
+
+    /** 创建不携带内部快照数据的恢复结果。 */
+    private static GatewayRuntimeSnapshotRecoveryResult recoveryResult(
+            GatewayRuntimeSnapshotRecoveryStatus status) {
+        return GatewayRuntimeSnapshotRecoveryResult.notRecovered(status);
+    }
+
+    /** 仅在持久化 revision 严格更高时替换进程内同一快照持有者，回滚不受 SemVer 高低影响。 */
+    private boolean installRuntimeSnapshot(
+            RevisionedActiveSnapshot persisted, ValidatedRoutePolicyDocument document) {
         GatewayRuntimeSnapshot candidate = new GatewayRuntimeSnapshot(
                 document.bundle(), persisted.revision(), persisted.committedAt());
         while (true) {
             GatewayRuntimeSnapshot current = runtimeSnapshot.get();
             if (current != null && candidate.revision() <= current.revision()) {
-                return;
+                return false;
             }
             if (runtimeSnapshot.compareAndSet(current, candidate)) {
-                return;
+                return true;
             }
         }
     }
 
-    /** 将操作指纹与不透明且可重复计算的 receipt 引用绑定。 */
+    /** claim 后再为未完成激活取得唯一不透明引用；完成重放不生成第二个引用。 */
     private CompletionStage<RoutePolicyPublicationResult> execute(Operation operation) {
         ActivationIdempotencyKey key = new ActivationIdempotencyKey(operation.idempotencyKey().value());
-        ActivationCommitReference reference = ActivationOperationFingerprintFactory.reference(key, operation.fingerprint());
         try {
             return idempotencyStore.claim(key, operation.fingerprint(), idempotencyPolicy)
-                    .thenCompose(claim -> handleClaim(operation, key, reference, claim));
+                    .thenCompose(claim -> handleClaim(operation, key, claim));
         } catch (RuntimeException exception) {
             return failed(exception);
         }
@@ -188,20 +237,53 @@ public final class RoutePolicyPublicationService
     private CompletionStage<RoutePolicyPublicationResult> handleClaim(
             Operation operation,
             ActivationIdempotencyKey key,
-            ActivationCommitReference reference,
             ActivationClaimResult claim) {
         if (claim == null) {
             return failed(new IllegalStateException("idempotency store returned null claim"));
         }
         return switch (claim.status()) {
-            case IN_PROGRESS -> reconcileInProgress(operation, reference);
-            case COMPLETED -> completed(RoutePolicyPublicationResult.completed(
-                    replay(claim.completedResult().orElseThrow())));
+            case IN_PROGRESS -> reconcileInProgress(
+                    operation, pendingReference(key, operation.fingerprint()).orElse(null));
+            case COMPLETED -> {
+                forgetReference(key, operation.fingerprint());
+                yield completed(RoutePolicyPublicationResult.completed(
+                        replay(claim.completedResult().orElseThrow())));
+            }
             case CONFLICT -> completed(RoutePolicyPublicationResult.completed(terminal(
                     ActivationOutcome.CONFLICT, null, null,
                     "IDEMPOTENCY_KEY_PAYLOAD_CONFLICT", clock.instant())));
-            case CLAIMED -> executeClaimed(operation, key, reference, claim.claimToken().orElseThrow());
+            case CLAIMED -> executeClaimed(
+                    operation, key, referenceFor(key, operation.fingerprint()), claim.claimToken().orElseThrow());
         };
+    }
+
+    /** 为同一进程内同一未完成操作生成至多一次随机引用，且容量服从幂等条目上限。 */
+    private synchronized ActivationCommitReference referenceFor(
+            ActivationIdempotencyKey key, ActivationOperationFingerprint fingerprint) {
+        ActivationCorrelation correlation = new ActivationCorrelation(key, fingerprint);
+        ActivationCommitReference existing = pendingReferences.get(correlation);
+        if (existing != null) {
+            return existing;
+        }
+        if (pendingReferences.size() >= idempotencyPolicy.maxEntries()) {
+            throw new IllegalStateException("pending activation reference capacity exhausted");
+        }
+        // UUID 只提供不可推导关联值；reference 不编码幂等键、指纹、版本、checksum 或 revision。
+        ActivationCommitReference created = new ActivationCommitReference("commit-" + UUID.randomUUID());
+        pendingReferences.put(correlation, created);
+        return created;
+    }
+
+    /** 查询当前进程已知的未完成引用；重启后缺失时不得从业务字段重新推导。 */
+    private synchronized Optional<ActivationCommitReference> pendingReference(
+            ActivationIdempotencyKey key, ActivationOperationFingerprint fingerprint) {
+        return Optional.ofNullable(pendingReferences.get(new ActivationCorrelation(key, fingerprint)));
+    }
+
+    /** 幂等完成记录已可重放时释放进程内辅助关联。 */
+    private synchronized void forgetReference(
+            ActivationIdempotencyKey key, ActivationOperationFingerprint fingerprint) {
+        pendingReferences.remove(new ActivationCorrelation(key, fingerprint));
     }
 
     /**
@@ -210,6 +292,10 @@ public final class RoutePolicyPublicationService
      */
     private CompletionStage<RoutePolicyPublicationResult> reconcileInProgress(
             Operation operation, ActivationCommitReference reference) {
+        if (reference == null) {
+            // 当前进程不知道原引用时保持处理中；禁止按幂等键或指纹重新推导并查询错误 receipt。
+            return completed(RoutePolicyPublicationResult.inProgress());
+        }
         return snapshotStore.loadCommitReceipt(reference).thenCompose(receipt -> {
             if (receipt.isEmpty()) {
                 return completed(RoutePolicyPublicationResult.inProgress());
@@ -401,7 +487,7 @@ public final class RoutePolicyPublicationService
         RevisionedActiveSnapshot persisted = commitResult.activeSnapshot().orElseThrow();
         try {
             ValidatedRoutePolicyDocument finalDocument = validateStoredDocument(persisted.activeDocument());
-            publishRuntimeSnapshot(persisted, finalDocument);
+            installRuntimeSnapshot(persisted, finalDocument);
             ActivationOutcome outcome = commitResult.outcome() == SnapshotCommitOutcome.IDEMPOTENT
                     ? ActivationOutcome.UNCHANGED
                     : operation.mode() == PolicyActivationMode.PUBLISH
@@ -413,7 +499,7 @@ public final class RoutePolicyPublicationService
                     outcome.name(),
                     persisted.revision(),
                     persisted.committedAt());
-            StoredActivationResult storedResult = storedResult(activation);
+            StoredActivationResult storedResult = storedResult(activation, reference);
             return completeAndReturn(key, operation.fingerprint(), claimToken,
                     storedResult, activation, true);
         } catch (RuntimeException exception) {
@@ -459,7 +545,7 @@ public final class RoutePolicyPublicationService
             ValidatedRoutePolicyDocument document = validateStoredDocument(receipt.finalDocument());
             RevisionedActiveSnapshot persisted = new RevisionedActiveSnapshot(
                     receipt.revision(), receipt.finalDocument(), receipt.committedAt());
-            publishRuntimeSnapshot(persisted, document);
+            installRuntimeSnapshot(persisted, document);
             ActivationOutcome outcome = receipt.outcome() == SnapshotCommitOutcome.IDEMPOTENT
                     ? ActivationOutcome.UNCHANGED
                     : operation.mode() == PolicyActivationMode.PUBLISH
@@ -467,7 +553,8 @@ public final class RoutePolicyPublicationService
             RoutePolicyActivationResult activation = terminal(
                     outcome, receipt.finalDocument().version(), receipt.finalDocument().checksum(),
                     outcome.name(), receipt.revision(), receipt.committedAt());
-            StoredActivationResult stored = storedResult(activation);
+            // receipt 中的引用是已经持久化的原始提交事实，禁止在对账路径生成第二个逻辑引用。
+            StoredActivationResult stored = storedResult(activation, receipt.reference());
             if (claimToken == null) {
                 return completed(RoutePolicyPublicationResult.completed(activation));
             }
@@ -484,7 +571,8 @@ public final class RoutePolicyPublicationService
             ActivationIdempotencyKey key,
             ActivationClaimToken claimToken,
             RoutePolicyActivationResult result) {
-        return completeAndReturn(key, operation.fingerprint(), claimToken, storedResult(result), result, false);
+        return completeAndReturn(
+                key, operation.fingerprint(), claimToken, storedResult(result, null), result, false);
     }
 
     /** 统一 complete 成功、失败和安全 release 语义。 */
@@ -498,7 +586,11 @@ public final class RoutePolicyPublicationService
         try {
             return idempotencyStore.complete(key, fingerprint, claimToken, stored, idempotencyPolicy)
                     .handle((ignored, failure) -> {
-                        if (failure == null || durableCommit) {
+                        if (failure == null) {
+                            forgetReference(key, fingerprint);
+                            return completed(RoutePolicyPublicationResult.completed(result));
+                        }
+                        if (durableCommit) {
                             // 提交成功后 receipt 是恢复依据，complete 异常不得释放 claim 或否定成功事实。
                             return completed(RoutePolicyPublicationResult.completed(result));
                         }
@@ -520,7 +612,12 @@ public final class RoutePolicyPublicationService
             Throwable failure) {
         try {
             return idempotencyStore.release(key, fingerprint, claimToken)
-                    .handle((ignored, releaseFailure) -> failedResult(new ClaimReleaseHandledFailure(failure)))
+                    .handle((ignored, releaseFailure) -> {
+                        if (releaseFailure == null) {
+                            forgetReference(key, fingerprint);
+                        }
+                        return failedResult(new ClaimReleaseHandledFailure(failure));
+                    })
                     .thenCompose(stage -> stage);
         } catch (RuntimeException releaseFailure) {
             return failed(new ClaimReleaseHandledFailure(failure));
@@ -572,17 +669,19 @@ public final class RoutePolicyPublicationService
     }
 
     /** 将公开结果保存为幂等端口使用的同一终态摘要。 */
-    private static StoredActivationResult storedResult(RoutePolicyActivationResult result) {
+    private static StoredActivationResult storedResult(
+            RoutePolicyActivationResult result, ActivationCommitReference reference) {
         return new StoredActivationResult(
                 result.outcome().name(),
                 result.version().orElse(null),
                 result.checksum().orElse(null),
                 result.revision(),
+                Optional.ofNullable(reference),
                 result.decisionCode(),
                 result.completedAt());
     }
 
-    /** 完成记录重放必须原样保持 outcome、元数据、revision、decisionCode 和时间。 */
+    /** 完成记录重放不改写内部 reference，并原样保持公开 outcome、元数据、revision、决策码和时间。 */
     private static RoutePolicyActivationResult replay(StoredActivationResult stored) {
         return new RoutePolicyActivationResult(
                 ActivationOutcome.valueOf(stored.outcome()),
@@ -652,4 +751,8 @@ public final class RoutePolicyPublicationService
             }
         }
     }
+
+    /** 有界进程内引用表的键；只做对象等值关联，不参与 reference 生成。 */
+    private record ActivationCorrelation(
+            ActivationIdempotencyKey key, ActivationOperationFingerprint fingerprint) {}
 }

@@ -5,6 +5,7 @@ import com.damai.gateway.application.port.out.ActivationClaimStatus;
 import com.damai.gateway.application.port.out.ActivationIdempotencyPolicy;
 import com.damai.gateway.application.port.out.ActivationIdempotencyKey;
 import com.damai.gateway.application.port.out.ActivationClaimToken;
+import com.damai.gateway.application.port.out.ActivationCommitReference;
 import com.damai.gateway.application.port.out.ActivationOperationFingerprint;
 import com.damai.gateway.application.port.out.PolicyActivationIdempotencyStore;
 import com.damai.gateway.application.port.out.StoredActivationResult;
@@ -43,7 +44,8 @@ class IdempotencyPortContractTest {
         assertEquals(ActivationClaimStatus.IN_PROGRESS, inProgress.status());
 
         StoredActivationResult result = new StoredActivationResult(
-                "ACTIVATED", "1.0.0", "c".repeat(64), Optional.of(1L), "POLICY_ACTIVATED",
+                "ACTIVATED", "1.0.0", "c".repeat(64), Optional.of(1L),
+                Optional.of(new ActivationCommitReference("commit-reference-001")), "POLICY_ACTIVATED",
                 Instant.parse("2026-08-28T00:00:00Z"));
         store.complete(KEY, FINGERPRINT, first.claimToken().orElseThrow(), result, POLICY)
                 .toCompletableFuture().getNow(null);
@@ -79,7 +81,8 @@ class IdempotencyPortContractTest {
         ActivationClaimToken staleToken = first.claimToken().orElseThrow();
         ActivationClaimToken currentToken = store.expireAndReclaim(KEY, FINGERPRINT);
         StoredActivationResult result = new StoredActivationResult(
-                "ACTIVATED", "1.0.0", "c".repeat(64), Optional.of(1L), "POLICY_ACTIVATED",
+                "ACTIVATED", "1.0.0", "c".repeat(64), Optional.of(1L),
+                Optional.of(new ActivationCommitReference("commit-reference-001")), "POLICY_ACTIVATED",
                 Instant.parse("2026-08-28T00:00:00Z"));
 
         assertThrows(IllegalStateException.class, () -> store.complete(

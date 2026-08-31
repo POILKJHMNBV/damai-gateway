@@ -13,7 +13,7 @@ specs/001-production-grade-gateway/
 3. T001–T021 已完成并有测试证据；除非用户明确重新打开指定任务，不得重复实现。
 4. Java 17、Spring Boot 3.3.0、Spring Cloud 2023.0.2、Spring Cloud Alibaba 2023.0.1.0 与 Maven 3.x 基线固定，不得重新选择或升级。
 5. 未经测试不得声称完成。
-6. Phase 3 当前治理状态：T017、T018、T022–T024、T026、T027 保持完成；T025、T028、T029、T032 为未完成。不得把提交 `0961779` 的文档契约当作生产实现证据。
+6. Phase 3 当前治理状态：T017、T018、T022–T027 保持完成；T025 已完成 CL-079 application 生产者和 CL-080 恢复用例；T028、T029、T032 为未完成。不得把提交 `0961779` 的文档契约当作 T028/T029 生产实现证据。
 
 随后执行 $speckit-implement：
 - 只执行用户在当前会话中明确指定的 task ID；没有明确 task ID 时不得自行选择任务。
@@ -47,8 +47,8 @@ specs/001-production-grade-gateway/
 
 ## Phase 3 recommended slices
 
-后续会话一次只授权一个切片。当前 Phase 3 剩余治理顺序是 T025（application reference
-生产者与恢复用例，fake store）、T028（两个真实持久化 adapter 契约补齐）、T029（恢复
+后续会话一次只授权一个切片。T025 已完成；当前 Phase 3 剩余治理顺序是
+T028（两个真实持久化 adapter 契约补齐）、T029（恢复
 用例委托与 source-event V1 key 窄金样）、T030–T031、T032（最终跨任务集成证据）。每片完成并通过
 `mvn -B -ntp clean verify` 后停止，不自动进入下一片。
 
@@ -105,8 +105,29 @@ fake store 验证应用侧编排和恢复；T028 才实现 receipt 与 snapshot 
   4-byte unsigned big-endian 长度帧并计算小写 SHA-256；sequence 只作诊断，不进入键。相同
   sourceId 和精确 raw UTF-8 JSON 必须跨重启得到相同键，无候选事件不生成发布键。
 
-下一次实现会话不得重新打开 T017/T018；应依次补齐 T025 的 application reference 生产者与
-`GatewayRuntimeSnapshotRecoveryUseCase`、T028 的 reference/TTL/rollback 线性化/
-`committedAt`/receipt 逻辑过期/LKG 并发安全，再实施 T029。T029 自己提供 source-event V1
+下一次实现会话不得重新打开 T017/T018/T025；应依次补齐 T028 的
+reference/TTL/rollback 线性化/`committedAt`/receipt 逻辑过期/LKG 并发安全，再实施 T029。T029 自己提供 source-event V1
 key 的窄金样；T032 必须在 T029 之后最后提供跨任务集成证据，不再作为 T029 的前置条件。
 不得把本次文档更新当作生产实现证据。
+
+## 2026-08-31 T025 CL-079/CL-080 production closure
+
+本次只执行 T025。application 不再从幂等键或 fingerprint 派生提交 reference，而是为未完成
+激活生成一次新的不透明随机值，以幂等容量为硬上限维持同进程歧义对账关联；同一引用贯穿
+`commitPublication`/`commitRollback`、receipt 原事实恢复和成功 `complete`。成功
+`StoredActivationResult` 强制同时携带 revision/reference，非成功终态二者同时为空；公开
+`RoutePolicyActivationResult` 未暴露 reference。旧 Redis 格式仅保留显式未关联兼容哨兵，
+原始逻辑 reference 的 Redis 持久化与跨重启/reclaim 恢复仍属于未完成的 T028，不得把该哨兵
+当作 T028 证据。
+
+新增 `GatewayRuntimeSnapshotRecoveryUseCase` 及有界判别结果，由同一个
+`RoutePolicyPublicationService` 实现并更新其既有 `AtomicReference`。恢复只调用
+`loadLastKnownGood()`，对持久化 raw JSON 重跑 schema、映射、语义和 JCS/checksum 全链路；
+只有更高 revision 才 CAS 安装。empty、invalid、stale、store failure 均保持当前 snapshot，
+且不调用 commit、receipt、revision 或任何幂等写操作。
+
+测试全部使用有状态 fake store；覆盖 reference 成败不变量、完成重放、commit/complete 同值、
+complete 失败不 release、receipt 原 reference 恢复、恢复矩阵及只读副作用。ArchUnit 证明恢复
+入站端口实现在 `application.service`，并保留 interfaces 不依赖 `port.out`。最终
+`mvn -B -ntp clean verify` 通过：119 tests，JaCoCo、Spotless、SpotBugs 全部通过。未修改
+Redis adapter、Nacos/local source、RouteDefinition、Spring/Maven/Java 基线，未实施 T028/T029。

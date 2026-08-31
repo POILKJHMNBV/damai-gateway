@@ -127,6 +127,19 @@ class ArchitectureRulesTest {
     }
 
     @Test
+    void runtimeRecoveryUseCaseImplementationsStayInApplicationServices() {
+        // 生命周期 adapter 只能调用入站端口；恢复编排及同一 snapshot 持有者必须属于 application service。
+        ArchRule rule = classes()
+                .that().areAssignableTo(
+                        com.damai.gateway.application.port.in.routing.GatewayRuntimeSnapshotRecoveryUseCase.class)
+                .and().areNotInterfaces()
+                .should().resideInAPackage("..application.service..")
+                .allowEmptyShould(false);
+
+        rule.check(importer.importPackages(BASE_PACKAGE));
+    }
+
+    @Test
     void applicationServicesMayDependOnPortsAndDomainAndMayRemainEmpty() {
         // 路由校验是应用服务职责；仅放行其确定性 JSON/schema/JCS 库，不扩大到运行时框架。
         ArchRule rule = classes()

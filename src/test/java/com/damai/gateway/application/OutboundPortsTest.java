@@ -136,7 +136,8 @@ class OutboundPortsTest {
                 () -> new ActivationIdempotencyPolicy(Duration.ofMinutes(1), Duration.ofMinutes(1), 100_001));
 
         StoredActivationResult stored = new StoredActivationResult(
-                "ACTIVATED", "1.0.0", "b".repeat(64), Optional.of(17L), "POLICY_ACTIVATED",
+                "ACTIVATED", "1.0.0", "b".repeat(64), Optional.of(17L),
+                Optional.of(new ActivationCommitReference("commit-reference-017")), "POLICY_ACTIVATED",
                 Instant.parse("2026-08-28T00:00:00Z"));
         ActivationClaimToken token = new ActivationClaimToken("claim-token-00000001");
         ActivationClaimResult claimed = new ActivationClaimResult(
@@ -176,7 +177,8 @@ class OutboundPortsTest {
     @Test
     void activationClaimCarriesStoredResultOnlyForCompletedReplay() {
         StoredActivationResult stored = new StoredActivationResult(
-                "ACTIVATED", "1.0.0", "b".repeat(64), Optional.of(17L), "POLICY_ACTIVATED",
+                "ACTIVATED", "1.0.0", "b".repeat(64), Optional.of(17L),
+                Optional.of(new ActivationCommitReference("commit-reference-017")), "POLICY_ACTIVATED",
                 Instant.parse("2026-08-28T00:00:00Z"));
 
         ActivationClaimToken token = new ActivationClaimToken("claim-token-00000001");
@@ -199,15 +201,26 @@ class OutboundPortsTest {
                 () -> new ActivationClaimResult(
                         ActivationClaimStatus.IN_PROGRESS, Optional.of(token), Optional.empty()));
         assertThrows(IllegalArgumentException.class,
-                () -> new StoredActivationResult("ACTIVATED", "1.0.0", " ", Optional.of(1L), "CODE",
+                () -> new StoredActivationResult("ACTIVATED", "1.0.0", " ", Optional.of(1L),
+                        Optional.of(new ActivationCommitReference("commit-reference-001")), "CODE",
                         Instant.parse("2026-08-28T00:00:00Z")));
         assertThrows(IllegalArgumentException.class,
                 () -> new StoredActivationResult(
-                        "ACTIVATED", "1.0.0", "b".repeat(64), Optional.empty(), "CODE",
+                        "ACTIVATED", "1.0.0", "b".repeat(64), Optional.empty(),
+                        Optional.of(new ActivationCommitReference("commit-reference-001")), "CODE",
                         Instant.parse("2026-08-28T00:00:00Z")));
         assertThrows(IllegalArgumentException.class,
                 () -> new StoredActivationResult(
-                        "REJECTED", null, null, Optional.of(1L), "CODE",
+                        "REJECTED", null, null, Optional.of(1L), Optional.empty(), "CODE",
+                        Instant.parse("2026-08-28T00:00:00Z")));
+        assertThrows(IllegalArgumentException.class,
+                () -> new StoredActivationResult(
+                        "ACTIVATED", "1.0.0", "b".repeat(64), Optional.of(1L), Optional.empty(), "CODE",
+                        Instant.parse("2026-08-28T00:00:00Z")));
+        assertThrows(IllegalArgumentException.class,
+                () -> new StoredActivationResult(
+                        "REJECTED", null, null, Optional.empty(),
+                        Optional.of(new ActivationCommitReference("commit-reference-001")), "CODE",
                         Instant.parse("2026-08-28T00:00:00Z")));
     }
 
