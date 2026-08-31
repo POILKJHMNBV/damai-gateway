@@ -34,3 +34,6 @@ damai:
       nacos:
         data-id: ${NACOS_ROUTE_POLICY_DATA_ID:damai-gateway-route-policy.json}
         group: ${NACOS_CONFIG_GROUP:DEFAULT_GROUP}
+      local:
+        # 真实基础设施 profile 使用 Nacos；不读取静态 source 或 T028 LKG 镜像。
+        enabled: false

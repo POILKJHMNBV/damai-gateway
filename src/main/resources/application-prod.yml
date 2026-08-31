@@ -14,3 +14,10 @@ spring:
         enabled: false
         import-check:
           enabled: false
+
+damai:
+  gateway:
+    route-policy:
+      local:
+        # 生产不启用 classpath/file 静态 source，策略由受控生产来源提供。
+        enabled: false

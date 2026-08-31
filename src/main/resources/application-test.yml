@@ -14,3 +14,9 @@ spring:
         enabled: false
         import-check:
           enabled: false
+
+damai:
+  gateway:
+    route-policy:
+      local:
+        enabled: false

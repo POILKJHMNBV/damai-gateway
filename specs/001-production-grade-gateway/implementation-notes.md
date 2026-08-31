@@ -391,3 +391,31 @@ JCS 算法、激活/水位/幂等、Nacos、持久化或 RouteDefinition。
   `mvn -B -ntp clean verify`：**PASS**，94 tests、0 failure/error/skipped，JaCoCo 行覆盖率门禁、
   Spotless（158 files clean）和 SpotBugs（0 bug/error）全部通过。未运行 real-infra profile，
   未连接真实 Nacos/Redis，未 commit、未 push。
+
+## 2026-08-31 — T027 classpath/local static disaster-recovery source
+
+本次仅实施 T027，未进入 T028、T029 或其他相邻任务：
+
+- 新增 `infrastructure.local.LocalRoutePolicySource` 和独立的
+  `route-policy/static-disaster-recovery.json`。source 使用专属的
+  `damai.gateway.route-policy.local.*` 配置，只接受 `classpath:`/`file:` 只读位置；该文件/目录
+  与 T028 未来管理的持久化 LKG 镜像及其配置职责分离。
+- 资源读取只发生在生命周期启动或显式重载阶段；分块读取最多保留
+  `RoutePolicyCandidate.MAX_UTF8_BYTES` 字节，malformed UTF-8 使用报告模式拒绝，超限/编码
+  错误保留旧 raw，I/O 失败发布不可用状态。`loadLatest()` 只读内存中的有界 raw 文本，不做
+  JSON 解析、domain 构造、发布用例调用、runtime snapshot 更新、持久化或幂等操作。
+- 复用 `RoutePolicySourceEvent`：AVAILABLE 携带 `RoutePolicyCandidate`，EMPTY/REJECTED/
+  UNAVAILABLE 不携带候选；保存 latest 后再发布事件，事件消费者异常不会撤销 source 值或
+  打断生命周期。source 切换和重复重载保持稳定 sourceId，序号严格递增且在 Long.MAX_VALUE
+  处拒绝回绕。
+- `LocalRoutePolicySourceTest` 覆盖合法 classpath raw、空文件、超限更新、malformed UTF-8、
+  source 切换、重复事件、事件消费者失败、缺失资源、非法 JSON 交由共同 raw 校验管线和路径/职责
+  隔离；未连接 Nacos、Redis 或 Kafka。
+
+### Validation evidence
+
+- T027 定向测试：10 tests，0 failure/error/skipped。
+- `ArchitectureRulesTest` + T027 定向测试：24 tests，0 failure/error/skipped。
+- 最终 `mvn -B -ntp clean verify`：**PASS**；104 tests，0 failure/error/skipped；JaCoCo 行覆盖率
+  门禁、Spotless 和 SpotBugs 全部通过。
+- 未实施 T028/T029 或其他相邻任务；未 commit、未 push、未运行 `$speckit-converge`。

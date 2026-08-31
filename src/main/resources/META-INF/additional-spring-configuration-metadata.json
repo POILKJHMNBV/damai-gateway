@@ -1,3 +1,19 @@
 {
-  "properties": []
+  "properties": [
+    {
+      "name": "damai.gateway.route-policy.local.enabled",
+      "type": "java.lang.Boolean",
+      "description": "是否启用独立的 classpath/file 静态运维灾备 raw source。"
+    },
+    {
+      "name": "damai.gateway.route-policy.local.source-id",
+      "type": "java.lang.String",
+      "description": "静态 source 的稳定、非敏感事件标识。"
+    },
+    {
+      "name": "damai.gateway.route-policy.local.location",
+      "type": "java.lang.String",
+      "description": "静态 source 的 classpath: 或 file: 只读资源位置。"
+    }
+  ]
 }

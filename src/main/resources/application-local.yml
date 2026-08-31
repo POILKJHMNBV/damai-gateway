@@ -10,3 +10,12 @@ spring:
         enabled: false
         import-check:
           enabled: false
+
+damai:
+  gateway:
+    route-policy:
+      local:
+        # 独立的运维静态灾备输入；不与 T028 持久化 LKG 镜像共用路径。
+        enabled: true
+        source-id: local-static-disaster-recovery
+        location: classpath:/route-policy/static-disaster-recovery.json
