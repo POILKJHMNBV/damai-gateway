@@ -33,6 +33,10 @@
 ## Phase 3 — Route policy bundle, Nacos and atomic runtime snapshot [US1]
 
 > **Current status (2026-08-31)**: T022–T028 已完成；T025 已收口歧义提交对账，T026/T027 已收口有界 raw source 与供 T029 使用的框架无关 source-event 接缝，T028 已落地 Redis 权威持久化 adapter 与独立 LKG 启动镜像。T029 及后续任务仍未实施。
+>
+> **Contract amendment (2026-08-31)**: 本次仅把三个跨任务契约写入规范和 contracts，未修改 Java、未实施 T029；T025/T028 的既有实现证据不能替代新增的 reference 关联、完成时 receipt TTL 覆盖、启动恢复入站用例和 source-event V1 key 向量证据。
+
+> **Execution-boundary amendments**: T025/T028 后续实现必须让成功 `StoredActivationResult` 显式携带 T025 生成的 `ActivationCommitReference`，并由 T028 在幂等完成写入的同一原子操作中保证对应 receipt 有效期覆盖完成记录剩余 TTL；T028 不得重算该 application 私有 reference。T025/T018 还必须提供 `GatewayRuntimeSnapshotRecoveryUseCase`，由 T029 生命周期协调器仅通过 `application.port.in` 调用，读取 LKG、完整复核并按持久化 revision 更新同一 snapshot，不产生新 revision、receipt 或幂等记录。T029 对 `AVAILABLE` source event 必须按固定 domain `damai.gateway.route-policy.source-event.v1` 和 `[domain, sourceId, exactRawJson]` 的 4-byte unsigned big-endian UTF-8 长度帧生成跨重启稳定的 SHA-256 幂等键，排除 sequence；EMPTY/REJECTED/UNAVAILABLE 不生成发布键。T032 必须覆盖上述三项契约的向量和跨任务边界。
 
 - [x] T022 [US1] 将 `contracts/route-policy.schema.json` 复制到 resources，使用 JSON Schema Draft 2020-12 且显式开启 format assertion；先将有界 raw JSON 映射为 schema 输入，验证严格 SemVer/checksum/方法白名单/date-time/URI format，并测试合法与非法向量。仅 schema 阶段不得构造 domain。实现证据：runtime schema 与 contract 内容一致；`application.service.routing.Draft202012SchemaValidator` 固定 V202012、关闭 fail-fast/default 注入并显式断言 date-time/URI format；同包测试覆盖合法、非法、硬上限和 schema-only 非领域构造边界。
 - [x] T023 [2026-08-29 robustness reopened] [US1] 实现 raw JSON→domain 映射与语义校验：`*Millis`→`Duration`、唯一 routeId、引用存在、traffic/canary map key=内部 policyId、URI scheme 白名单、路径冲突、Discovery Locator 禁止、CONNECT/TRACE 拒绝及 streaming/crypto/cache 冲突；测试全量稳定违规排序。实现证据：`application.service.routing.RoutePolicyValidationService` 实现公开 validate-only 端口，先汇总 schema/JsonNode 语义，再仅在零违规时映射 domain；同包内部方法才可签发 package-private 可信文档。测试覆盖合法映射、毫秒转换、非法/篡改输入、跨路由 path+method 冲突、全量 path/code/message 稳定排序和 malformed JSON 安全摘要；本次补充单根 JSON、固定严格 parser flags、ObjectMapper 注入边界以及错误容器/元素类型安全收集。

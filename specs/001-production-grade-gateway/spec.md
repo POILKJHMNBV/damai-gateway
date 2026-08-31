@@ -25,6 +25,12 @@
 - Redis 是集群共享的 revision、历史、最高水位、commit receipt 和激活幂等状态的权威原子存储；T028 使用原子事务/脚本形成唯一线性化点。本地完整性校验文件只能作为 T028 管理的 LKG 启动灾备镜像，不得成为第二个线性化点，也不得与 T027 的静态输入共用文件或目录。
 - 普通 `mvn -B -ntp clean verify` 必须保持外部基础设施无关；Nacos、Redis 等真实组件验证不改变普通构建的隔离边界。
 
+### Session 2026-08-31 — Phase 3 cross-task contract closure
+
+- `StoredActivationResult` 的成功终态必须显式携带生成该提交回执的 `ActivationCommitReference`；T025 在 application 内生成一次并把同一引用同时交给 `RuntimeSnapshotStore` 原子提交和幂等 `complete`。T028 只能持久化、校验和按调用方提供的引用查找 receipt，不得从幂等键、fingerprint、version、checksum 或 revision 重复推导 application 私有 reference。幂等完成写入时必须在同一原子操作中保证对应 receipt 的过期时间不早于该完成记录的过期时间；receipt 不存在、已过期或无法满足覆盖关系时，完成失败且不得释放已发生持久化提交的 claim。
+- application 必须提供启动恢复入站用例 `GatewayRuntimeSnapshotRecoveryUseCase`。其实现调用 `RuntimeSnapshotStore.loadLastKnownGood()`，对返回的精确 raw JSON 重新执行完整 schema、映射、语义和 JCS/checksum 校验，并以持久化 `revision` 更新 T025 持有的同一个 `GatewayRuntimeSnapshot`；空、不可用或非法快照保留当前有效 snapshot。恢复不得分配新 revision、写入 receipt 或创建/完成幂等记录。T029 生命周期协调器只依赖该 `application.port.in` 用例调用恢复；interfaces 不得依赖 `application.port.out`。
+- T029 对带候选的 `RoutePolicySourceEvent` 使用固定 `SOURCE_EVENT_KEY_V1_DOMAIN = "damai.gateway.route-policy.source-event.v1"` 生成来源事件幂等键：按 `[domain, sourceId, exactRawJson]` 顺序逐字段编码，每个字段使用精确 UTF-8 字节和 4-byte unsigned big-endian 长度前缀，对完整帧计算小写 SHA-256。`sequence` 不进入帧，只用于事件诊断和到达顺序；sourceId 与精确原文相同的事件必须跨重启得到相同键，任何原文空白或来源变化都必须改变键。EMPTY/REJECTED/UNAVAILABLE 等无候选事件不生成发布幂等键。
+
 ## 1. Scope
 
 ### 1.1 In scope
@@ -174,6 +180,8 @@
 - `T027` 的静态运维灾备输入必须使用独立的文件/目录，不得复用 `T028` 的持久化 LKG 文件/目录。后者是启动恢复镜像，不是 source input。
 - `T028` 的 Redis 持久化 adapter 对集群共享的 revision、历史、最高水位、receipt 和激活幂等状态提供权威原子语义；本地完整性校验 LKG 文件只用于启动灾备，不能形成第二个可见生效或线性化点。
 - `T029` 只连接来源事件、发布用例与失败指标/日志/审计；无效更新或来源故障继续使用当前有效 snapshot，并把失败作为可观测结果传播。
+- T029 的可用来源事件必须先按 `contracts/phase3-cross-task-contracts.md` 计算稳定来源事件幂等键，再把原始候选与该键交给 `RoutePolicyPublicationUseCase`；source adapter 只提供 sourceId、sequence 和精确 raw JSON，不参与幂等键或提交回执生成。
+- 启动恢复由 T029 生命周期协调器调用 `GatewayRuntimeSnapshotRecoveryUseCase` 完成；恢复服务只消费 `RuntimeSnapshotStore.loadLastKnownGood()` 的持久化事实并更新既有 application snapshot，不把恢复伪装成发布、回滚或来源事件。
 
 统一硬上限由 `DomainLimits`、领域构造器与 JSON Schema 同时执行，外部策略不得提高：
 

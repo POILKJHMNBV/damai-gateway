@@ -254,7 +254,7 @@ components:
           type: string
           minLength: 16
           maxLength: 256
-          description: Opaque bounded lookup key modeled by the Java port as ActivationCommitReference. Clients must not parse it or infer version, checksum, revision, or storage location from it.
+          description: Opaque bounded lookup key modeled by the Java port as ActivationCommitReference. A successful completion record explicitly carries the same reference used by the atomic snapshot commit and its receipt. Clients must not parse it or infer version, checksum, revision, or storage location from it.
         committedAt:
           type: string
           format: date-time

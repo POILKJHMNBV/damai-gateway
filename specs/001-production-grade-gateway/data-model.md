@@ -244,6 +244,15 @@ PUBLISH/ROLLBACK 的唯一线性化点；T025 不得先更新内存再持久化�
 恢复原提交结果。receipt TTL 不得短于 `ActivationIdempotencyPolicy.completedTtl`，并受有限
 正最大条目数约束；容量回收不得删除仍受未过期完成记录引用的 receipt。
 
+成功终态的 `StoredActivationResult` 还必须保存同一提交的
+`ActivationCommitReference`，而不是由幂等键、fingerprint、version、checksum 或 revision
+派生的替代值。T025 在 application 内生成该不透明引用，并将同一实例分别传入
+`RuntimeSnapshotStore.commitPublication`/`commitRollback` 和
+`PolicyActivationIdempotencyStore.complete`。T028 在完成幂等记录时以一次原子操作写入
+完成记录并校验/延长对应 receipt，使 `receiptExpiresAt >= completionRecordExpiresAt`；
+无法找到 receipt 或无法满足该覆盖关系时不得报告完成，也不得释放已经发生持久化提交的
+claim。receipt 的延长仍受 `ActivationCommitReceiptPolicy` 的有限 TTL/容量上限约束。
+
 `RoutePolicyPublicationResult` 是 `RoutePolicyPublicationUseCase` 的判别返回值：
 
 - `status=IN_PROGRESS`：不含 `ActivationOutcome`、terminal result、revision 或 `completedAt`；
@@ -252,6 +261,21 @@ PUBLISH/ROLLBACK 的唯一线性化点；T025 不得先更新内存再持久化�
 不得用 `UNCHANGED`、`SOURCE_UNAVAILABLE` 或任意伪造 `completedAt` 表示处理中。
 `RoutePolicyActivationResult` 的 `ACTIVATED`、`ROLLED_BACK`、`UNCHANGED` 必须携带持久化
 revision；其他终态不得伪造 revision。
+
+### Startup recovery inbound use case
+
+`GatewayRuntimeSnapshotRecoveryUseCase` 是 application 层启动恢复入站契约，不是管理 HTTP
+接口。其实现调用 `RuntimeSnapshotStore.loadLastKnownGood()`，取得
+`RevisionedActiveSnapshot` 后对其中未经改写的 raw JSON 重新执行与发布相同的完整 schema、
+映射、语义和 JCS/checksum 校验。校验通过时，以存储返回的 `revision` 和
+`committedAt` 更新 T025 持有的同一个不可变 `GatewayRuntimeSnapshot` 读模型；revision
+不高于当前值时保持当前对象不变。空、不可用或非法快照不得创建默认策略，并保留当前有效
+snapshot。
+
+启动恢复只读取持久化事实，不调用 `commitPublication`/`commitRollback`，不分配新 revision，
+不写入 `SnapshotCommitReceipt`，也不创建、claim 或 complete 激活幂等记录。T029 的生命周期
+协调器只能依赖该 `application.port.in` 用例触发恢复；interfaces 不得依赖
+`application.port.out`，由 application service 在内部消费 `RuntimeSnapshotStore`。
 
 `GatewayRuntimeSnapshot` 位于 application model 边界，是 T025 构造的进程内不可变读模型，
 包含已验证 bundle、持久化 `revision`、`committedAt` 以及安全 version/checksum 元数据；它
@@ -272,8 +296,10 @@ revision 严格高于当前 revision 时 compare-and-set；SemVer 只用于正�
 `SnapshotCommitResult`/当前持久化活动状态并安全补全幂等终态，或返回同一提交结果。
 
 `StoredActivationResult` 对 `ACTIVATED`、`ROLLED_BACK`、`UNCHANGED` 保存与 commit receipt
-一致的 revision；完成重放必须保持 outcome、version、checksum、revision、decisionCode 和
-`completedAt` 不变。operation fingerprint 的预映像使用确定性 V1 字节帧：固定 domain 后，
+一致的 `ActivationCommitReference` 和 revision；这些成功终态不得缺少 reference。完成重放
+必须保持 outcome、version、checksum、reference、revision、decisionCode 和 `completedAt` 不变。
+幂等完成写入必须原子保证 receipt 的有效期覆盖完成记录剩余 TTL，不能由 infrastructure
+重新计算 reference。operation fingerprint 的预映像使用确定性 V1 字节帧：固定 domain 后，
 每个字段为 4-byte unsigned big-endian 长度与字段原始字节。PUBLISH 字段为模式和精确 raw
 UTF-8 JSON；ROLLBACK 字段为模式、严格 SemVer version 与 lowercase checksum；对完整帧
 计算 SHA-256，禁止无长度边界的字符串拼接。
@@ -285,6 +311,12 @@ UTF-8 JSON；ROLLBACK 字段为模式、严格 SemVer version 与 lowercase chec
 - `T028` 同时提供真实 `RuntimeSnapshotStore` 和真实 `PolicyActivationIdempotencyStore` adapter。adapter 只实现端口持久化语义，不实现 T025 的校验、SemVer admission、发布/回滚编排、幂等流程或进程内 `AtomicReference` 切换。
 - Redis 是集群共享的 revision、历史、最高水位、commit receipt 和激活幂等状态的权威原子存储；本地完整性校验文件只作为 T028 的 LKG 启动灾备镜像，不能成为第二个线性化点。
 - T029 只连接来源事件、发布用例、失败指标/日志/审计；source、校验器和 persistence 均由其既有任务提供，不在 T029 重复实现。
+- T029 的来源事件幂等键只对 `AVAILABLE` 事件生成，固定使用
+  `damai.gateway.route-policy.source-event.v1` domain，并按
+  `[domain, sourceId, exactRawJson]` 顺序进行 4-byte unsigned big-endian 长度帧编码后计算
+  小写 SHA-256。`sourceId` 和 raw JSON 均使用精确 UTF-8 字节；`sequence` 仅用于事件诊断，
+  不进入键。相同 sourceId 与精确原文必须跨重启得到相同键，原文或来源变化必须得到不同键；
+  EMPTY/REJECTED/UNAVAILABLE 等无候选事件不生成发布幂等键。
 
 ## 9. Error model
 

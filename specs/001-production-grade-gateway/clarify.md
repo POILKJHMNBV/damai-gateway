@@ -148,3 +148,6 @@
 | CL-076 | T029 是否实现 source、校验或 persistence？ | 否。T029 只连接来源事件、`RoutePolicyPublicationUseCase`、失败指标/日志/审计，并在失败或非法更新时保持旧 snapshot。 | 将故障传播和可观测性收口，避免重复实现已有组件。 |
 | CL-077 | 集群共享状态的权威存储是什么？ | Redis 是 revision、历史、最高水位、commit receipt 和激活幂等状态的权威原子存储；本地完整性校验文件仅为 T028 管理的 LKG 启动灾备镜像，不是第二线性化点，且不得与 T027 文件/目录复用。 | 保证跨实例一致性并保留无 Redis 启动时的有限灾备能力。 |
 | CL-078 | 普通构建是否依赖真实基础设施？ | 否。普通 `mvn -B -ntp clean verify` 必须保持外部基础设施无关；真实 Nacos/Redis 验证单独进行。 | 保持构建可重复和与外部环境隔离。 |
+| CL-079 | 成功幂等完成记录如何关联提交回执？ | `StoredActivationResult` 的成功终态显式携带由 T025 application 生成的 `ActivationCommitReference`；同一引用同时传给快照原子提交和幂等 `complete`。T028 只保存/查找该引用，并在完成写入的原子操作中保证 receipt 过期时间不早于完成记录过期时间；不得由 infrastructure 重复推导 reference。 | 防止幂等完成记录无法证明其对应的提交事实，或因 receipt 提前过期导致提交后恢复失效。 |
+| CL-080 | 启动恢复如何进入 application？ | 定义 `GatewayRuntimeSnapshotRecoveryUseCase` 入站用例：读取 `RuntimeSnapshotStore.loadLastKnownGood()`，对精确 raw JSON 重新执行完整校验，按持久化 revision 更新同一个 application `GatewayRuntimeSnapshot`；不产生新 revision、receipt 或幂等记录。由 T029 生命周期协调器调用，interfaces 不依赖 `application.port.out`。 | 让启动恢复复用完整安全校验且不伪造一次发布，保持 interfaces 与持久化端口的依赖方向。 |
+| CL-081 | T029 如何生成来源事件幂等键？ | 固定 domain `damai.gateway.route-policy.source-event.v1`；对 sourceId 与精确 raw UTF-8 JSON 逐字段采用 4-byte unsigned big-endian 长度帧，整帧计算小写 SHA-256。sequence 只用于诊断，不进入键；相同来源和原文跨重启必须得到相同键，无候选状态不生成发布键。 | 消除事件重排、进程重启和 JSON 排版差异之外的歧义，并避免 source adapter 与发布幂等规则重复实现。 |

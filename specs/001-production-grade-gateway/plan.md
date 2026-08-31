@@ -147,10 +147,20 @@ Filter 顺序必须用常量和架构测试固定：
 - T025 负责 `RoutePolicyPublicationUseCase` 的 PUBLISH/ROLLBACK 编排、幂等、完整校验、SemVer admission、`GatewayRuntimeSnapshot` 与进程内 `AtomicReference`；其测试只使用 fake `RuntimeSnapshotStore`。T028 才提供真实 `RuntimeSnapshotStore` 与真实 `PolicyActivationIdempotencyStore` adapter，并负责原子提交、历史/LKG/最高水位、单调 revision、retention、损坏检测和重启恢复。
 - `RuntimeSnapshotStore.commitPublication`/`commitRollback` 的原子提交是唯一线性化点，二者返回持久化 revision 和最终 active document，并共用同一单调 revision。应用层只能从该提交结果构造不可变 `GatewayRuntimeSnapshot`；`AtomicReference` 仅接受 revision 严格更高的候选，不按 SemVer 判定回滚覆盖，也不在提交前切换。
 - 若持久化提交成功而幂等 `complete` 失败，应用服务不得 `release` claim；重试必须与持久化提交/活动状态对账后恢复，或命中同一幂等提交结果。只有提交前且无持久化副作用的瞬时失败才可安全释放。
+- 成功幂等完成记录必须显式保存同一次提交的 `ActivationCommitReference`。T025 在 application
+  内只生成一次 reference，并把同一 reference 传给快照原子提交与 `complete`；T028 只保存、
+  校验和按传入 reference 查找 receipt，不得重复推导 application 私有 reference。幂等完成
+  写入必须在一次原子操作中保证对应 receipt 的过期时间不早于完成记录的过期时间；无法满足
+  时不得报告完成，且已发生快照提交时不得 release claim。
 - `RoutePolicyPublicationUseCase` 返回带判别状态的应用结果：`IN_PROGRESS` 不携带终态 outcome/revision/`completedAt`，`COMPLETED` 才携带终态。`ACTIVATED`、`ROLLED_BACK`、`UNCHANGED` 必须携带持久化 revision，`StoredActivationResult` 保存该 revision 以保证重放一致。
 - 每次成功或幂等快照提交必须在同一事务保存 commit receipt：不透明 `ActivationCommitReference`、原 outcome、revision、最终 document 与持久化 `committedAt`。receipt 即使在 active 被后续提交推进后仍可读取；TTL 不短于 activation completed TTL，并有有限正容量上限。冲突不携带 snapshot，也不伪造 receipt。
 - 操作指纹使用固定 V1 domain 与逐字段 4-byte unsigned big-endian 长度前缀。PUBLISH 帧包含模式和精确 raw UTF-8 JSON；ROLLBACK 帧包含模式、严格 version 与 lowercase checksum；整帧 SHA-256，禁止字符串直接拼接。
 - `GatewayRuntimeSnapshot` 位于 application model；只读查询端口返回 `Optional`，未初始化不构造默认策略。每个请求只在开始时读取一次 snapshot 对象，并贯穿整个请求，避免处理中途混用 revision。
+- application 暴露 `GatewayRuntimeSnapshotRecoveryUseCase` 启动恢复入站用例。实现读取
+  `RuntimeSnapshotStore.loadLastKnownGood()`，以精确 raw JSON 重新执行完整校验，按持久化
+  revision 更新 T025 持有的同一个 application snapshot；空、不可用、非法或不高于当前
+  revision 的结果不替换当前对象。恢复不提交 revision、不写 receipt、不创建或完成激活幂等
+  记录；T029 生命周期协调器只依赖该 `port.in` 用例，interfaces 不依赖 `port.out`。
 - 由 T028 管理独立的本地完整性校验 LKG 启动灾备镜像，带 checksum；启动时 Nacos/Redis 不可用可按受限恢复策略加载；T027 的静态 source 不写入该镜像。
 - Discovery Locator 默认关闭；路由只来自已验证 bundle。
 
@@ -160,7 +170,22 @@ Filter 顺序必须用常量和架构测试固定：
 - `T027` 的 `infrastructure.local` classpath/local source 只读取运维配置提供的静态 raw JSON。它使用与 T028 的持久化 LKG 镜像不同的文件/目录，不能写回该镜像，也不负责 runtime snapshot、历史或幂等状态恢复。
 - `T028` 同时提供真实 `RuntimeSnapshotStore` 与真实 `PolicyActivationIdempotencyStore` adapter，只实现端口持久化语义。Redis 是集群共享 revision、历史、最高水位、receipt 和激活幂等状态的权威原子存储；本地完整性校验文件仅是独立的 LKG 启动灾备镜像，不是第二线性化点。T028 不重新实现 T025 的校验、admission、编排、幂等流程或进程内快照切换。
 - `T029` 只连接 Nacos/local 来源事件、`RoutePolicyPublicationUseCase` 和失败指标/结构化日志/审计事件；失败或非法更新继续使用旧 snapshot。T029 不重新实现 source、校验器或 persistence。
+- T029 对 `AVAILABLE` source event 生成发布幂等键，固定 domain 为
+  `damai.gateway.route-policy.source-event.v1`，帧字段严格为 `[domain, sourceId, exactRawJson]`。
+  每个字段用精确 UTF-8 字节加 4-byte unsigned big-endian 长度前缀编码，整帧 SHA-256 输出小写
+  十六进制键；sequence 只用于诊断，不进入键。相同 sourceId 与精确原文跨重启必须得到相同
+  键；无候选状态不生成发布键。
 - 普通 `mvn -B -ntp clean verify` 必须保持外部基础设施无关；真实组件验证不得成为普通构建的隐式依赖。
+
+### 6.4 Phase 3 provider → consumer contract matrix
+
+| Contract | Provider / owner | Consumer | Required invariant | Planned task boundary |
+|---|---|---|---|---|
+| `ActivationCommitReference` association | T025 application publication service generates one opaque reference per activation attempt | `RuntimeSnapshotStore` commit/receipt lookup and `PolicyActivationIdempotencyStore.complete` | The same reference is passed to both stores; successful `StoredActivationResult` carries it; T028 never derives or parses it | T025 application orchestration; T028 persistence only |
+| Receipt coverage at completion | T025 supplies bounded `ActivationCommitReceiptPolicy` and the reference-bearing result | T028 shared atomic persistence for receipt + idempotency completion | Completion atomically writes the success record and ensures `receiptExpiresAt >= completionRecordExpiresAt`; failure after durable commit never releases claim | T017/T025/T028 contract and implementation evidence |
+| Startup recovery inbound use case | T025 application service owns `GatewayRuntimeSnapshotRecoveryUseCase` and the existing snapshot holder | T029 lifecycle coordinator invokes `application.port.in` only | Load LKG, rerun full validation, replace the same snapshot only by persisted revision; no new revision/receipt/idempotency record | Application recovery contract before T029; T029 lifecycle wiring |
+| `RoutePolicySourceEvent` raw event | T026 Nacos source and T027 local source emit bounded `sourceId`, `sequence`, status and exact raw candidate | T029 config ingress/lifecycle coordinator | Source adapters do not validate, publish, or calculate activation keys; `sequence` is diagnostic only | T026/T027 providers; T029 consumer |
+| T029 source-event idempotency key V1 | T029 application-facing coordinator computes `SHA-256(frame(domain, sourceId, exactRawJson))` | `RoutePolicyPublicationUseCase` as the activation idempotency key input | Fixed domain, UTF-8 exact bytes, 4-byte unsigned big-endian length framing; stable across restart; sequence excluded | T029 definition and T032 vector tests |
 
 ### 6.1 Phase 2 contract closure
 

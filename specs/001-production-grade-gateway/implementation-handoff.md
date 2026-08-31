@@ -77,3 +77,26 @@ receipt/reference/幂等键脱敏、执行态不变量、admin contract 对齐�
 本次没有实施 T025/T028，也没有创建发布服务或持久化 adapter。后续实施 T025 时只使用
 fake store 验证应用侧编排和恢复；T028 才实现 receipt 与 snapshot 同事务原子持久化。
 不得在本次证据基础上开始激活、水位、幂等、Nacos、持久化或 RouteDefinition 工作。
+
+## 2026-08-31 Phase 3 cross-task contract amendment
+
+本次只收口契约，不修改 Java，不实施 T029。后续实现必须遵守
+`contracts/phase3-cross-task-contracts.md`：
+
+- T025 application 只生成一次不透明 `ActivationCommitReference`，并将同一引用传给
+  `RuntimeSnapshotStore` 的原子提交和幂等 `complete`；成功 `StoredActivationResult` 必须
+  显式保存该引用。T028 只能持久化和按传入引用查找 receipt，不得复制 application 私有
+  reference 算法；幂等完成写入必须原子保证 receipt 有效期覆盖完成记录剩余 TTL，提交已经
+  落库时任何 complete 失败都不得 release claim。
+- application 提供 `GatewayRuntimeSnapshotRecoveryUseCase` 启动恢复入站用例：读取
+  `RuntimeSnapshotStore.loadLastKnownGood()`，对精确 raw JSON 重新完整校验，按持久化
+  revision 更新同一个 `GatewayRuntimeSnapshot`；不产生新 revision、receipt 或幂等记录。
+  T029 生命周期协调器只能依赖 `application.port.in` 调用它，interfaces 不得依赖
+  `application.port.out`。
+- T029 对 `AVAILABLE` source event 使用固定 domain
+  `damai.gateway.route-policy.source-event.v1`，按 `[domain, sourceId, exactRawJson]` 做
+  4-byte unsigned big-endian 长度帧并计算小写 SHA-256；sequence 只作诊断，不进入键。相同
+  sourceId 和精确 raw UTF-8 JSON 必须跨重启得到相同键，无候选事件不生成发布键。
+
+下一次实现会话应先补齐 T017/T018/T025/T028 对上述新增契约的端口、fake/adapter 测试和
+T032 向量证据，再实施 T029；不得把本次文档更新当作生产实现证据。
