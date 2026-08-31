@@ -13,6 +13,7 @@ specs/001-production-grade-gateway/
 3. T001–T021 已完成并有测试证据；除非用户明确重新打开指定任务，不得重复实现。
 4. Java 17、Spring Boot 3.3.0、Spring Cloud 2023.0.2、Spring Cloud Alibaba 2023.0.1.0 与 Maven 3.x 基线固定，不得重新选择或升级。
 5. 未经测试不得声称完成。
+6. Phase 3 当前治理状态：T017、T018、T022–T024、T026、T027 保持完成；T025、T028、T029、T032 为未完成。不得把提交 `0961779` 的文档契约当作生产实现证据。
 
 随后执行 $speckit-implement：
 - 只执行用户在当前会话中明确指定的 task ID；没有明确 task ID 时不得自行选择任务。
@@ -20,8 +21,8 @@ specs/001-production-grade-gateway/
 - T025 只负责 `RoutePolicyPublicationUseCase` 的 PUBLISH/ROLLBACK 应用编排、幂等、完整校验、SemVer admission 结果处理、`GatewayRuntimeSnapshot` 与进程内 `AtomicReference`，测试只使用 fake `RuntimeSnapshotStore`；T028 才实现真实 `RuntimeSnapshotStore` 与真实 `PolicyActivationIdempotencyStore` adapter，负责原子提交、历史/LKG/最高水位、共享单调 revision、retention、损坏检测和重启恢复。不得跨任务搬移职责。
 - T026 的 `NacosRoutePolicySource` 固定位于 `infrastructure.nacos`，只能输出有界 raw JSON；不得构造 domain、调用 `RoutePolicyPublicationUseCase` 或直接修改 runtime snapshot。Nacos 配置变更的入站 adapter 固定位于 `interfaces.config`，由 T029 负责调用发布用例并连接来源失败与指标、日志、审计；不得在 infrastructure 中承担应用编排。
 - T027 的 classpath/local source 是运维配置的只读静态灾备 raw JSON 输入，使用与 T028 持久化 LKG 镜像不同的文件/目录和职责，不写回、不保存 runtime snapshot 或幂等状态。
-- T028 同时实现真实 `RuntimeSnapshotStore` adapter 和真实 `PolicyActivationIdempotencyStore` adapter，只实现端口持久化语义。Redis 是集群共享 revision、历史、最高水位、commit receipt 和激活幂等状态的权威原子存储；本地完整性校验文件仅是独立的 LKG 启动灾备镜像，不是第二线性化点。T028 不重新实现 T025 的校验、SemVer admission、发布/回滚或幂等编排。
-- T029 只连接来源事件、`RoutePolicyPublicationUseCase`、失败指标/结构化日志/审计；无效更新或来源故障继续使用旧 snapshot，不重新实现 source、校验器或 persistence。
+- T028 同时实现真实 `RuntimeSnapshotStore` adapter 和真实 `PolicyActivationIdempotencyStore` adapter，只实现端口持久化语义。Redis 是集群共享 revision、历史、最高水位、commit receipt 和激活幂等状态的权威原子存储；本地完整性校验文件仅是独立的 LKG 启动灾备镜像，不是第二线性化点。T028 不重新实现 T025 的校验、SemVer admission、发布/回滚或幂等编排。禁止 T028 根据幂等键、fingerprint、version、checksum、revision 等重新推导逻辑 `ActivationCommitReference`；允许对 application 已提供的不透明 reference 做确定性、脱敏、有界的 Redis field 编码，但 receipt 与完成记录必须保存并恢复原始逻辑 reference。
+- T029 只连接来源事件、`RoutePolicyPublicationUseCase`、`GatewayRuntimeSnapshotRecoveryUseCase` 与失败指标/结构化日志/审计；生命周期恢复只能调用 `application.port.in` 恢复用例，interfaces 不得依赖 `application.port.out`。无效更新或来源故障继续使用旧 snapshot，不重新实现 source、校验器或 persistence。T029 负责 source-event V1 key 实现及窄金样；T032 在 T029 之后提供最终跨任务集成证据。
 - `RuntimeSnapshotStore.commitPublication`/`commitRollback` 是各自动作的唯一线性化点，必须返回持久化 revision 与最终 active document；PUBLISH/ROLLBACK 共用一条 revision 序列。`AtomicReference` 只接受 revision 更高的提交结果，不能按 SemVer 阻止显式回滚覆盖，也不能在提交前切换。持久化提交成功后，幂等 complete 失败不得 release；重试必须与持久化提交/活动状态对账恢复或命中同一幂等提交。`RuntimeSnapshotStore` 不得从 bundle 反序列化原始 JSON。
 - `RoutePolicyPublicationUseCase` 必须用判别状态区分 `IN_PROGRESS` 与 `COMPLETED`；处理中不携带 outcome、revision 或 `completedAt`，不得借用 `UNCHANGED`/`SOURCE_UNAVAILABLE` 或伪造完成时间。`ACTIVATED`、`ROLLED_BACK`、`UNCHANGED` 等成功终态必须携带持久化 revision；`StoredActivationResult` 保存同一 revision，并原样重放 outcome、version、checksum、revision、decisionCode 和 `completedAt`。
 - 每次成功或幂等快照提交都必须在同一持久化事务中写入有界 commit receipt：receipt 以不透明 `ActivationCommitReference` 精确查找，保存原 outcome、revision、最终 `StoredRoutePolicyDocument` 和持久化 `committedAt`。后续操作推进 active 后 receipt 仍是原提交事实；其 TTL 不短于 activation completed TTL，最大条目数为有限正数，不得驱逐仍被未过期完成记录引用的 receipt。`RevisionedActiveSnapshot` 也保存同源持久化 `committedAt`，应用层不得补造。
@@ -46,8 +47,9 @@ specs/001-production-grade-gateway/
 
 ## Phase 3 recommended slices
 
-后续会话一次只授权一个切片：T022–T024、T025（fake store 应用编排）、T026、T027、
-T028（两个真实持久化 adapter）、T029、T030–T032。每片完成并通过
+后续会话一次只授权一个切片。当前 Phase 3 剩余治理顺序是 T025（application reference
+生产者与恢复用例，fake store）、T028（两个真实持久化 adapter 契约补齐）、T029（恢复
+用例委托与 source-event V1 key 窄金样）、T030–T031、T032（最终跨任务集成证据）。每片完成并通过
 `mvn -B -ntp clean verify` 后停止，不自动进入下一片。
 
 ## Current route-policy validation status
@@ -64,7 +66,9 @@ active document，幂等命中复用既有 revision；冲突结果不携带 snap
 `CompletionStage` 端口、不可变结果类型、契约测试和 ArchUnit 证据，没有创建 adapter，
 也没有实施 T025/T028。
 
-T025、T026、T027、T028 已完成并收口歧义提交、Nacos/local source 生命周期、source-event 接缝与真实 Redis 持久化 adapter；T029 及后续任务仍未实施。T028 未重新实现 T025 应用编排。
+T026、T027 已完成并收口 Nacos/local source 生命周期与 source-event 接缝。T025、T028 的
+既有歧义提交和 Redis adapter 证据仍保留，但因 `0961779` 引入的跨任务契约尚未落到生产实现，
+两项均重新置为未完成；T029 及后续任务仍未实施。T017、T018 保持完成，不得重新打开。
 
 2026-08-30 已按编号重新打开并完成 T017/T018 的 T025 前置契约收口。T017 新增纯 Java
 `ActivationCommitReference`、`ActivationCommitReceiptPolicy`、`SnapshotCommitReceipt`，
@@ -83,11 +87,14 @@ fake store 验证应用侧编排和恢复；T028 才实现 receipt 与 snapshot 
 本次只收口契约，不修改 Java，不实施 T029。后续实现必须遵守
 `contracts/phase3-cross-task-contracts.md`：
 
-- T025 application 只生成一次不透明 `ActivationCommitReference`，并将同一引用传给
+- T025 application 只生成一次新的不透明 `ActivationCommitReference`，不得从幂等键、
+  fingerprint、version、checksum 或 revision 推导，并将同一引用传给
   `RuntimeSnapshotStore` 的原子提交和幂等 `complete`；成功 `StoredActivationResult` 必须
   显式保存该引用。T028 只能持久化和按传入引用查找 receipt，不得复制 application 私有
-  reference 算法；幂等完成写入必须原子保证 receipt 有效期覆盖完成记录剩余 TTL，提交已经
-  落库时任何 complete 失败都不得 release claim。
+  reference 算法或从业务字段重新推导逻辑 reference；可以对已提供的不透明 reference 做
+  确定性、脱敏、有界的 Redis field 编码，但 receipt 与完成记录必须保存并恢复原始逻辑
+  reference。幂等完成写入必须原子保证 receipt 存在、逻辑未过期且有效期覆盖完成记录剩余
+  TTL，提交已经落库时任何 complete 失败都不得 release claim。
 - application 提供 `GatewayRuntimeSnapshotRecoveryUseCase` 启动恢复入站用例：读取
   `RuntimeSnapshotStore.loadLastKnownGood()`，对精确 raw JSON 重新完整校验，按持久化
   revision 更新同一个 `GatewayRuntimeSnapshot`；不产生新 revision、receipt 或幂等记录。
@@ -98,5 +105,8 @@ fake store 验证应用侧编排和恢复；T028 才实现 receipt 与 snapshot 
   4-byte unsigned big-endian 长度帧并计算小写 SHA-256；sequence 只作诊断，不进入键。相同
   sourceId 和精确 raw UTF-8 JSON 必须跨重启得到相同键，无候选事件不生成发布键。
 
-下一次实现会话应先补齐 T017/T018/T025/T028 对上述新增契约的端口、fake/adapter 测试和
-T032 向量证据，再实施 T029；不得把本次文档更新当作生产实现证据。
+下一次实现会话不得重新打开 T017/T018；应依次补齐 T025 的 application reference 生产者与
+`GatewayRuntimeSnapshotRecoveryUseCase`、T028 的 reference/TTL/rollback 线性化/
+`committedAt`/receipt 逻辑过期/LKG 并发安全，再实施 T029。T029 自己提供 source-event V1
+key 的窄金样；T032 必须在 T029 之后最后提供跨任务集成证据，不再作为 T029 的前置条件。
+不得把本次文档更新当作生产实现证据。
