@@ -5,20 +5,25 @@ import com.alibaba.nacos.api.config.ConfigService;
 import com.alibaba.nacos.api.config.listener.Listener;
 import com.alibaba.nacos.api.exception.NacosException;
 import com.damai.gateway.application.port.in.routing.RoutePolicyCandidate;
+import com.damai.gateway.application.port.in.routing.RoutePolicySourceEvent;
+import com.damai.gateway.application.port.in.routing.RoutePolicySourceEventStatus;
 import com.damai.gateway.application.port.out.RoutePolicySource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.stereotype.Component;
 
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -59,6 +64,15 @@ public final class NacosRoutePolicySource implements RoutePolicySource, SmartLif
     /** Nacos 长轮询超时时间，单位毫秒；必须为正数。 */
     private final long timeoutMillis;
 
+    /** 只发布框架无关的有界 source 事件，不直接调用任何应用用例。 */
+    private final ApplicationEventPublisher eventPublisher;
+
+    /** 供后续入站 adapter 识别来源的非敏感稳定标识。 */
+    private final String sourceId;
+
+    /** 当前进程内的 source 事件到达序号；不参与版本或持久化顺序判定。 */
+    private final AtomicLong eventSequence = new AtomicLong();
+
     /** 最近一次有界原文；空引用表示当前没有可用配置。 */
     private final AtomicReference<String> latestRawJson = new AtomicReference<>();
 
@@ -84,8 +98,9 @@ public final class NacosRoutePolicySource implements RoutePolicySource, SmartLif
             NacosConfigManager configManager,
             @Value("${damai.gateway.route-policy.nacos.data-id:damai-gateway-route-policy.json}") String dataId,
             @Value("${damai.gateway.route-policy.nacos.group:${spring.cloud.nacos.config.group:DEFAULT_GROUP}}") String group,
-            @Value("${spring.cloud.nacos.config.timeout:3000}") long timeoutMillis) {
-        this(configManager.getConfigService(), dataId, group, timeoutMillis);
+            @Value("${spring.cloud.nacos.config.timeout:3000}") long timeoutMillis,
+            ApplicationEventPublisher eventPublisher) {
+        this(configManager.getConfigService(), dataId, group, timeoutMillis, eventPublisher);
     }
 
     /**
@@ -97,6 +112,24 @@ public final class NacosRoutePolicySource implements RoutePolicySource, SmartLif
      * @param timeoutMillis 初始读取/监听注册超时时间，单位毫秒
      */
     NacosRoutePolicySource(ConfigService configService, String dataId, String group, long timeoutMillis) {
+        this(configService, dataId, group, timeoutMillis, event -> {});
+    }
+
+    /**
+     * 创建带 source 事件发布器的实例；用于生产 wiring 和事件顺序测试。
+     *
+     * @param configService Nacos 配置服务
+     * @param dataId Nacos 路由策略 dataId
+     * @param group Nacos 路由策略分组
+     * @param timeoutMillis 初始读取/监听注册超时时间，单位毫秒
+     * @param eventPublisher 有界 raw source 事件发布器
+     */
+    NacosRoutePolicySource(
+            ConfigService configService,
+            String dataId,
+            String group,
+            long timeoutMillis,
+            ApplicationEventPublisher eventPublisher) {
         this.configService = requireConfigService(configService);
         this.dataId = requireText(dataId, "dataId");
         this.group = requireText(group, "group");
@@ -104,6 +137,8 @@ public final class NacosRoutePolicySource implements RoutePolicySource, SmartLif
             throw new IllegalArgumentException("timeoutMillis must be positive");
         }
         this.timeoutMillis = timeoutMillis;
+        this.eventPublisher = Objects.requireNonNull(eventPublisher, "eventPublisher must not be null");
+        this.sourceId = requireSourceId("nacos:" + this.group + ":" + this.dataId);
     }
 
     /**
@@ -132,6 +167,9 @@ public final class NacosRoutePolicySource implements RoutePolicySource, SmartLif
             acceptRawJson(initialRawJson);
         } catch (NacosException exception) {
             // source 故障不制造候选；后续入站协调负责保留当前快照并记录观测结果。
+            listenerRegistered.set(false);
+            running.set(false);
+            publishWithoutCandidate(RoutePolicySourceEventStatus.UNAVAILABLE);
             LOGGER.warn("Nacos route-policy source is unavailable; no raw JSON was published");
         }
     }
@@ -190,14 +228,36 @@ public final class NacosRoutePolicySource implements RoutePolicySource, SmartLif
     private synchronized void acceptRawJson(String rawJson) {
         if (rawJson == null || rawJson.isBlank()) {
             latestRawJson.set(null);
+            publishWithoutCandidate(RoutePolicySourceEventStatus.EMPTY);
             return;
         }
         if (!isBoundedUtf8(rawJson)) {
+            publishWithoutCandidate(RoutePolicySourceEventStatus.REJECTED);
             LOGGER.warn("Nacos route-policy source rejected an over-limit raw JSON update");
             return;
         }
         // listener 回调没有版本号；source 只保留回调到达顺序，绝不猜测 SemVer 或重排 JSON。
         latestRawJson.set(rawJson);
+        // 必须先保存 latest 再发事件，使后续 T029 无需依赖具体 Nacos adapter 即可读取一致候选。
+        publishEvent(RoutePolicySourceEvent.available(
+                sourceId, eventSequence.incrementAndGet(), new RoutePolicyCandidate(rawJson)));
+    }
+
+    /** 发布不携带候选的来源状态，供后续入站协调记录失败且保留旧快照。 */
+    private void publishWithoutCandidate(RoutePolicySourceEventStatus status) {
+        publishEvent(RoutePolicySourceEvent.withoutCandidate(
+                sourceId, eventSequence.incrementAndGet(), status));
+    }
+
+    /**
+     * 发布来源事件且隔离消费者异常；事件交接失败不能撤销已经接受的 source 状态或打断 Nacos listener。
+     */
+    private void publishEvent(RoutePolicySourceEvent event) {
+        try {
+            eventPublisher.publishEvent(event);
+        } catch (RuntimeException exception) {
+            LOGGER.warn("Nacos route-policy source event delivery failed");
+        }
     }
 
     /**
@@ -256,6 +316,14 @@ public final class NacosRoutePolicySource implements RoutePolicySource, SmartLif
     private static String requireText(String value, String name) {
         if (value == null || value.isBlank()) {
             throw new IllegalArgumentException(name + " must not be blank");
+        }
+        return value;
+    }
+
+    /** 校验事件来源标识的公开边界，避免把任意超长定位信息带入应用事件。 */
+    private static String requireSourceId(String value) {
+        if (value.length() > 256) {
+            throw new IllegalArgumentException("Nacos source identifier is too long");
         }
         return value;
     }

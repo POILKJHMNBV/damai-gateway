@@ -3,11 +3,15 @@ package com.damai.gateway.infrastructure.nacos;
 import com.alibaba.nacos.api.config.ConfigService;
 import com.alibaba.nacos.api.config.listener.Listener;
 import com.damai.gateway.application.port.in.routing.RoutePolicyCandidate;
+import com.damai.gateway.application.port.in.routing.RoutePolicySourceEvent;
+import com.damai.gateway.application.port.in.routing.RoutePolicySourceEventStatus;
 import com.damai.gateway.application.port.in.routing.ValidateRoutePolicyCommand;
 import com.damai.gateway.application.service.routing.RoutePolicyValidationService;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -44,6 +48,11 @@ class NacosRoutePolicySourceTest {
         assertThat(fixture.source.isAutoStartup()).isTrue();
         assertThat(fixture.source.getPhase()).isZero();
         assertThat(fixture.source.isRunning()).isTrue();
+        assertThat(fixture.events).singleElement().satisfies(event -> {
+            assertThat(event.status()).isEqualTo(RoutePolicySourceEventStatus.AVAILABLE);
+            assertThat(event.sequence()).isEqualTo(1L);
+            assertThat(event.candidate().orElseThrow().json()).isEqualTo(raw);
+        });
     }
 
     /** 空配置和空白配置代表当前没有 source 值，不能把空白文本送入后续候选边界。 */
@@ -55,6 +64,8 @@ class NacosRoutePolicySourceTest {
 
         fixture.listener.get().receiveConfigInfo(" \t\r\n");
         assertThat(fixture.source.loadLatest().toCompletableFuture().join()).isEmpty();
+        assertThat(fixture.events).extracting(RoutePolicySourceEvent::status)
+                .containsExactly(RoutePolicySourceEventStatus.EMPTY, RoutePolicySourceEventStatus.EMPTY);
     }
 
     /** 超过 UTF-8 上限的更新必须丢弃，并保留此前的有界原文。 */
@@ -67,6 +78,8 @@ class NacosRoutePolicySourceTest {
         fixture.listener.get().receiveConfigInfo(bounded + "b");
 
         assertThat(fixture.source.loadLatest().toCompletableFuture().join()).contains(bounded);
+        assertThat(fixture.events).extracting(RoutePolicySourceEvent::status)
+                .containsExactly(RoutePolicySourceEventStatus.AVAILABLE, RoutePolicySourceEventStatus.REJECTED);
     }
 
     /** 重复通知不会改写原文；source 不将重复更新误判为新的规范化内容。 */
@@ -93,6 +106,9 @@ class NacosRoutePolicySourceTest {
 
         assertThat(fixture.source.loadLatest().toCompletableFuture().join()).contains(second);
         assertThat(second).isNotEqualTo(first);
+        assertThat(fixture.events).extracting(RoutePolicySourceEvent::sequence).containsExactly(1L, 2L);
+        assertThat(fixture.events).extracting(event -> event.candidate().orElseThrow().json())
+                .containsExactly(first, second);
     }
 
     /** 非法 JSON 仍作为不可信 raw 输出；随后只能由完整校验管线分类为语法违规。 */
@@ -111,19 +127,37 @@ class NacosRoutePolicySourceTest {
         assertThat(result.violations()).extracting("code").containsExactly("MALFORMED_JSON");
     }
 
-    /** Nacos listener 失败时 source 不制造候选；失败期间仍保持可查询且不抛出远端异常。 */
+    /** 首次监听失败必须报告 unavailable 且保持未运行，使后续生命周期启动能够安全重试。 */
     @Test
-    void shouldRemainEmptyWhenInitialNacosReadFails() throws Exception {
+    void shouldRemainRetryableWhenInitialNacosReadFails() throws Exception {
         ConfigService configService = mock(ConfigService.class);
+        AtomicReference<Listener> listener = new AtomicReference<>();
+        List<RoutePolicySourceEvent> events = new ArrayList<>();
         when(configService.getConfigAndSignListener(eq(DATA_ID), eq(GROUP), eq(3_000L), any(Listener.class)))
                 .thenThrow(new com.alibaba.nacos.api.exception.NacosException(
-                        com.alibaba.nacos.api.exception.NacosException.CLIENT_DISCONNECT, "unavailable"));
-        NacosRoutePolicySource source = new NacosRoutePolicySource(configService, DATA_ID, GROUP, 3_000L);
+                        com.alibaba.nacos.api.exception.NacosException.CLIENT_DISCONNECT, "unavailable"))
+                .thenAnswer(invocation -> {
+                    listener.set(invocation.getArgument(3, Listener.class));
+                    return "{\"recovered\":true}";
+                });
+        NacosRoutePolicySource source = new NacosRoutePolicySource(
+                configService, DATA_ID, GROUP, 3_000L,
+                event -> events.add((RoutePolicySourceEvent) event));
+
+        source.start();
+
+        assertThat(source.isRunning()).isFalse();
+        assertThat(source.loadLatest().toCompletableFuture().join()).isEmpty();
+        assertThat(events).extracting(RoutePolicySourceEvent::status)
+                .containsExactly(RoutePolicySourceEventStatus.UNAVAILABLE);
 
         source.start();
 
         assertThat(source.isRunning()).isTrue();
-        assertThat(source.loadLatest().toCompletableFuture().join()).isEmpty();
+        assertThat(listener.get()).isNotNull();
+        assertThat(source.loadLatest().toCompletableFuture().join()).contains("{\"recovered\":true}");
+        assertThat(events).extracting(RoutePolicySourceEvent::status)
+                .containsExactly(RoutePolicySourceEventStatus.UNAVAILABLE, RoutePolicySourceEventStatus.AVAILABLE);
     }
 
     /** 停止只移除已注册的同一个 listener，并保持最后一个 raw 值可供故障协调读取。 */
@@ -137,6 +171,24 @@ class NacosRoutePolicySourceTest {
         verify(fixture.configService).removeListener(eq(DATA_ID), eq(GROUP), eq(fixture.listener.get()));
         assertThat(fixture.source.isRunning()).isFalse();
         assertThat(fixture.source.loadLatest().toCompletableFuture().join()).contains("{\"raw\":true}");
+    }
+
+    /** 事件消费者异常不能撤销已接受的 raw，也不能中断已经注册的 Nacos listener。 */
+    @Test
+    void shouldKeepSourceRunningWhenEventDeliveryFails() throws Exception {
+        ConfigService configService = mock(ConfigService.class);
+        when(configService.getConfigAndSignListener(eq(DATA_ID), eq(GROUP), eq(3_000L), any(Listener.class)))
+                .thenReturn("{\"raw\":true}");
+        NacosRoutePolicySource source = new NacosRoutePolicySource(
+                configService, DATA_ID, GROUP, 3_000L,
+                event -> {
+                    throw new IllegalStateException("consumer unavailable");
+                });
+
+        source.start();
+
+        assertThat(source.isRunning()).isTrue();
+        assertThat(source.loadLatest().toCompletableFuture().join()).contains("{\"raw\":true}");
     }
 
     /** 构造边界拒绝空依赖和非正超时，防止错误配置延迟到生命周期阶段。 */
@@ -157,6 +209,7 @@ class NacosRoutePolicySourceTest {
     private static Fixture fixture(String initialRawJson) throws Exception {
         ConfigService configService = mock(ConfigService.class);
         AtomicReference<Listener> listener = new AtomicReference<>();
+        List<RoutePolicySourceEvent> events = new ArrayList<>();
         when(configService.getConfigAndSignListener(eq(DATA_ID), eq(GROUP), eq(3_000L), any(Listener.class)))
                 .thenAnswer(invocation -> {
                     listener.set(invocation.getArgument(3, Listener.class));
@@ -165,9 +218,15 @@ class NacosRoutePolicySourceTest {
         return new Fixture(
                 configService,
                 listener,
-                new NacosRoutePolicySource(configService, DATA_ID, GROUP, 3_000L));
+                new NacosRoutePolicySource(
+                        configService, DATA_ID, GROUP, 3_000L,
+                        event -> events.add((RoutePolicySourceEvent) event)),
+                events);
     }
 
     private record Fixture(
-            ConfigService configService, AtomicReference<Listener> listener, NacosRoutePolicySource source) {}
+            ConfigService configService,
+            AtomicReference<Listener> listener,
+            NacosRoutePolicySource source,
+            List<RoutePolicySourceEvent> events) {}
 }

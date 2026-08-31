@@ -16,6 +16,8 @@ import com.damai.gateway.application.port.in.routing.RoutePolicyPublicationResul
 import com.damai.gateway.application.port.in.routing.PublishRoutePolicyCommand;
 import com.damai.gateway.application.port.in.routing.RollbackRoutePolicyCommand;
 import com.damai.gateway.application.port.in.routing.RoutePolicyCandidate;
+import com.damai.gateway.application.port.in.routing.RoutePolicySourceEvent;
+import com.damai.gateway.application.port.in.routing.RoutePolicySourceEventStatus;
 import com.damai.gateway.application.port.in.routing.RoutePolicyActivationResult;
 import com.damai.gateway.application.port.in.routing.RoutePolicyPublicationUseCase;
 import com.damai.gateway.application.port.in.routing.RoutePolicyValidationUseCase;
@@ -93,6 +95,21 @@ class ApplicationContractsTest {
         assertThrows(IllegalArgumentException.class,
                 () -> new RoutePolicyCandidate("x".repeat(RoutePolicyCandidate.MAX_UTF8_BYTES + 1)));
         assertThrows(IllegalArgumentException.class, () -> new RoutePolicyCandidate(" "));
+    }
+
+    @Test
+    void sourceEventCarriesCandidateOnlyWhenRawSourceIsAvailable() {
+        RoutePolicyCandidate candidate = new RoutePolicyCandidate("{\"version\":\"1.0.0\"}");
+        RoutePolicySourceEvent available = RoutePolicySourceEvent.available("nacos:gateway:policy", 1L, candidate);
+
+        assertEquals(RoutePolicySourceEventStatus.AVAILABLE, available.status());
+        assertEquals(candidate, available.candidate().orElseThrow());
+        assertThrows(IllegalArgumentException.class, () -> RoutePolicySourceEvent.withoutCandidate(
+                "nacos", 0L, RoutePolicySourceEventStatus.UNAVAILABLE));
+        assertThrows(IllegalArgumentException.class, () -> new RoutePolicySourceEvent(
+                "nacos", 1L, RoutePolicySourceEventStatus.AVAILABLE, Optional.empty()));
+        assertThrows(IllegalArgumentException.class, () -> new RoutePolicySourceEvent(
+                "nacos", 1L, RoutePolicySourceEventStatus.REJECTED, Optional.of(candidate)));
     }
 
     @Test

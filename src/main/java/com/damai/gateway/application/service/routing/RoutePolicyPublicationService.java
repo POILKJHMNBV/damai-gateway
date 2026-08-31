@@ -205,7 +205,8 @@ public final class RoutePolicyPublicationService
     }
 
     /**
-     * 处理中状态不伪造终态；若 receipt 已证明提交完成，则恢复原提交事实并更新幂等记录。
+     * 处理中状态不伪造终态；若 receipt 已证明提交完成，则恢复原提交事实。
+     * 当前调用没有 fencing token，因此只返回 receipt 终态，不能冒充 owner 补写幂等记录。
      */
     private CompletionStage<RoutePolicyPublicationResult> reconcileInProgress(
             Operation operation, ActivationCommitReference reference) {
@@ -223,14 +224,14 @@ public final class RoutePolicyPublicationService
             ActivationIdempotencyKey key,
             ActivationCommitReference reference,
             ActivationClaimToken claimToken) {
-        AtomicBoolean durableCommit = new AtomicBoolean(false);
+        AtomicBoolean commitMayHaveSideEffects = new AtomicBoolean(false);
         CompletionStage<RoutePolicyPublicationResult> work;
         try {
             work = snapshotStore.loadCommitReceipt(reference).thenCompose(receipt -> {
                 if (receipt.isPresent()) {
                     return restoreReceipt(operation, reference, claimToken, receipt.get());
                 }
-                return validateAndCommit(operation, key, reference, claimToken, durableCommit);
+                return validateAndCommit(operation, key, reference, claimToken, commitMayHaveSideEffects);
             });
         } catch (RuntimeException exception) {
             work = failed(exception);
@@ -244,7 +245,7 @@ public final class RoutePolicyPublicationService
                 return RoutePolicyPublicationService.<RoutePolicyPublicationResult>failed(handled.originalFailure());
             }
             // 提交成功后的异常（例如 complete 之外的恢复错误）绝不能释放 claim。
-            if (durableCommit.get()) {
+            if (commitMayHaveSideEffects.get()) {
                 return RoutePolicyPublicationService.<RoutePolicyPublicationResult>failed(unwrappedFailure);
             }
             return releaseAndFail(key, operation.fingerprint(), claimToken, unwrappedFailure);
@@ -257,18 +258,18 @@ public final class RoutePolicyPublicationService
             ActivationIdempotencyKey key,
             ActivationCommitReference reference,
             ActivationClaimToken claimToken,
-            AtomicBoolean durableCommit) {
+            AtomicBoolean commitMayHaveSideEffects) {
         if (operation.mode() == PolicyActivationMode.PUBLISH) {
             try {
                 ValidatedRoutePolicyDocument document = validationService.validateForActivation(
                         new ValidateRoutePolicyCommand(operation.publishCommand().candidate()));
                 ActivateRoutePolicyCommand command = new ActivateRoutePolicyCommand(document, operation.idempotencyKey());
-                return admitPublish(command, operation, key, reference, claimToken, durableCommit);
+                return admitPublish(command, operation, key, reference, claimToken, commitMayHaveSideEffects);
             } catch (RoutePolicyValidationException exception) {
                 return finishWithoutCommit(operation, key, claimToken, rejected(exception.result()));
             }
         }
-        return loadAndValidateRollback(operation, key, reference, claimToken, durableCommit);
+        return loadAndValidateRollback(operation, key, reference, claimToken, commitMayHaveSideEffects);
     }
 
     /** 按 version+checksum 精确取得回滚原文，不能从 domain bundle 反向生成 JSON。 */
@@ -277,7 +278,7 @@ public final class RoutePolicyPublicationService
             ActivationIdempotencyKey key,
             ActivationCommitReference reference,
             ActivationClaimToken claimToken,
-            AtomicBoolean durableCommit) {
+            AtomicBoolean commitMayHaveSideEffects) {
         RollbackRoutePolicyCommand rollback = operation.rollbackCommand();
         return snapshotStore.loadHistoricalSnapshot(rollback.targetVersion(), rollback.targetChecksum())
                 .thenCompose(optional -> {
@@ -301,7 +302,8 @@ public final class RoutePolicyPublicationService
                                         stored.rawJson())));
                         ActivateRoutePolicyCommand command = ActivateRoutePolicyCommand.rollback(
                                 rollback.targetVersion(), rollback.targetChecksum(), operation.idempotencyKey());
-                        return commitRollback(command, document, operation, key, reference, claimToken, durableCommit);
+                        return commitRollback(
+                                command, document, operation, key, reference, claimToken, commitMayHaveSideEffects);
                     } catch (RoutePolicyValidationException exception) {
                         return finishWithoutCommit(operation, key, claimToken, rejected(exception.result()));
                     }
@@ -315,7 +317,7 @@ public final class RoutePolicyPublicationService
             ActivationIdempotencyKey key,
             ActivationCommitReference reference,
             ActivationClaimToken claimToken,
-            AtomicBoolean durableCommit) {
+            AtomicBoolean commitMayHaveSideEffects) {
         ValidatedRoutePolicyDocument document = command.validatedDocument();
         return snapshotStore.loadHighestAcceptedVersion().thenCompose(highest -> {
             if (highest.isPresent()) {
@@ -328,7 +330,7 @@ public final class RoutePolicyPublicationService
                 // 最高水位端口只返回版本，不能据版本文本推断 checksum；同 precedence 的
                 // checksum 判定由 commitPublication 的原子 store 完成，避免应用层错误拒绝同内容重放。
             }
-            return commitPublication(command, operation, key, reference, claimToken, durableCommit);
+            return commitPublication(command, operation, key, reference, claimToken, commitMayHaveSideEffects);
         });
     }
 
@@ -339,12 +341,21 @@ public final class RoutePolicyPublicationService
             ActivationIdempotencyKey key,
             ActivationCommitReference reference,
             ActivationClaimToken claimToken,
-            AtomicBoolean durableCommit) {
+            AtomicBoolean commitMayHaveSideEffects) {
         ValidatedRoutePolicyDocument document = command.validatedDocument();
         StoredRoutePolicyDocument stored = storedDocument(document);
-        return snapshotStore.commitPublication(reference, stored, maxHistoryEntries, receiptPolicy)
-                .thenCompose(result -> finishCommit(
-                        operation, key, reference, claimToken, stored, result, durableCommit));
+        // 从调用原子提交开始，客户端异常就可能表示“服务端已提交但响应丢失”；此后不得直接释放 claim。
+        commitMayHaveSideEffects.set(true);
+        try {
+            return snapshotStore.commitPublication(reference, stored, maxHistoryEntries, receiptPolicy)
+                    .handle((result, failure) -> failure == null
+                            ? finishCommit(operation, key, reference, claimToken, stored, result)
+                            : reconcileAmbiguousCommit(
+                                    operation, reference, claimToken, unwrap(failure)))
+                    .thenCompose(stage -> stage);
+        } catch (RuntimeException exception) {
+            return reconcileAmbiguousCommit(operation, reference, claimToken, exception);
+        }
     }
 
     /** 提交显式回滚；revision 顺序由 store 管理，不能用 SemVer 阻止旧版本生效。 */
@@ -355,12 +366,20 @@ public final class RoutePolicyPublicationService
             ActivationIdempotencyKey key,
             ActivationCommitReference reference,
             ActivationClaimToken claimToken,
-            AtomicBoolean durableCommit) {
+            AtomicBoolean commitMayHaveSideEffects) {
         StoredRoutePolicyDocument stored = storedDocument(document);
-        return snapshotStore.commitRollback(reference, stored, receiptPolicy)
-                .thenCompose(result -> finishCommit(
-                        operation,
-                        key, reference, claimToken, stored, result, durableCommit));
+        // 回滚与发布共用同一安全规则：提交调用发出后，异常结果不能证明没有持久化副作用。
+        commitMayHaveSideEffects.set(true);
+        try {
+            return snapshotStore.commitRollback(reference, stored, receiptPolicy)
+                    .handle((result, failure) -> failure == null
+                            ? finishCommit(operation, key, reference, claimToken, stored, result)
+                            : reconcileAmbiguousCommit(
+                                    operation, reference, claimToken, unwrap(failure)))
+                    .thenCompose(stage -> stage);
+        } catch (RuntimeException exception) {
+            return reconcileAmbiguousCommit(operation, reference, claimToken, exception);
+        }
     }
 
     /** 将 store 的最终 active snapshot 转成读模型，并以其 revision/time 创建唯一成功结果。 */
@@ -370,8 +389,7 @@ public final class RoutePolicyPublicationService
             ActivationCommitReference reference,
             ActivationClaimToken claimToken,
             StoredRoutePolicyDocument requestedDocument,
-            SnapshotCommitResult commitResult,
-            AtomicBoolean durableCommit) {
+            SnapshotCommitResult commitResult) {
         if (commitResult == null) {
             return failed(new IllegalStateException("snapshot store returned null commit result"));
         }
@@ -380,7 +398,6 @@ public final class RoutePolicyPublicationService
                     ActivationOutcome.CONFLICT, requestedDocument.version(), requestedDocument.checksum(),
                     "SNAPSHOT_COMMIT_CONFLICT", clock.instant()));
         }
-        durableCommit.set(true);
         RevisionedActiveSnapshot persisted = commitResult.activeSnapshot().orElseThrow();
         try {
             ValidatedRoutePolicyDocument finalDocument = validateStoredDocument(persisted.activeDocument());
@@ -401,6 +418,31 @@ public final class RoutePolicyPublicationService
                     storedResult, activation, true);
         } catch (RuntimeException exception) {
             return failed(exception);
+        }
+    }
+
+    /**
+     * 对账提交调用的歧义失败；receipt 是唯一能够证明原子提交已经完成的事实。
+     *
+     * <p>查询失败或暂未查到 receipt 时保留原 claim 并返回原始异常，等待同一幂等操作后续重试。
+     * 这里绝不 release，因为超时后的远端提交仍可能晚于当前客户端观测完成。</p>
+     */
+    private CompletionStage<RoutePolicyPublicationResult> reconcileAmbiguousCommit(
+            Operation operation,
+            ActivationCommitReference reference,
+            ActivationClaimToken claimToken,
+            Throwable commitFailure) {
+        try {
+            return snapshotStore.loadCommitReceipt(reference)
+                    .handle((receipt, receiptFailure) -> {
+                        if (receiptFailure != null || receipt == null || receipt.isEmpty()) {
+                            return RoutePolicyPublicationService.<RoutePolicyPublicationResult>failed(commitFailure);
+                        }
+                        return restoreReceipt(operation, reference, claimToken, receipt.get());
+                    })
+                    .thenCompose(stage -> stage);
+        } catch (RuntimeException receiptFailure) {
+            return failed(commitFailure);
         }
     }
 

@@ -370,3 +370,24 @@ JCS 算法、激活/水位/幂等、Nacos、持久化或 RouteDefinition。
 - `mvn -B -ntp clean verify`：**PASS**；89 tests，0 failure/error/skipped；JaCoCo 行覆盖率门禁、
   Spotless 和 SpotBugs 全部通过。
 - T027、T028、T029 及其他任务保持未勾选；未 commit、未 push、未运行 `$speckit-converge`。
+
+## 2026-08-30 — T025/T026 failure-sequence remediation
+
+本次只重新打开并修复已完成的 T025、T026，不实施 T027、T028、T029：
+
+- T025 在调用快照原子提交前标记“可能已产生持久化副作用”；提交 CompletionStage 异常时先按
+  `ActivationCommitReference` 查询 receipt。receipt 存在则恢复同一 outcome/revision/document/
+  `committedAt` 并补全当前 owner，查询失败或无 receipt 时保留 claim 并返回原异常，绝不把
+  歧义提交误判为可安全 release。stateful fake 新增“提交和 receipt 已落库但客户端响应失败”
+  序列，证明只提交一次、release 为零且重放结果一致。
+- T026 首次 `getConfigAndSignListener` 失败后恢复 `running=false`/未注册状态，后续 `start()`
+  可以重新注册并加载候选。新增框架无关 `RoutePolicySourceEvent`/status：source 先保存有界 raw，
+  再发布 AVAILABLE；空、超限/非法 Unicode及来源不可用分别发布 EMPTY、REJECTED、UNAVAILABLE。
+  事件只携带 `RoutePolicyCandidate` 或安全状态，不包含 domain、发布结果或 runtime snapshot，且
+  infrastructure 仍不调用 `RoutePolicyPublicationUseCase`。该接缝只为 T029 后续入站 adapter
+  提供输入，本次没有实现事件消费、发布编排、指标、日志或审计。
+- 更新 Phase 3 状态摘要和实现证据，T027–T032 保持未完成；固定 Java/Spring/Maven 基线未修改。
+- 应用契约、T025、T026、ArchUnit 与 local Spring context 定向测试均通过；最终
+  `mvn -B -ntp clean verify`：**PASS**，94 tests、0 failure/error/skipped，JaCoCo 行覆盖率门禁、
+  Spotless（158 files clean）和 SpotBugs（0 bug/error）全部通过。未运行 real-infra profile，
+  未连接真实 Nacos/Redis，未 commit、未 push。

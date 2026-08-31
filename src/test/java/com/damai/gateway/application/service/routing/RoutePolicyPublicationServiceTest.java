@@ -37,6 +37,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /** T025 发布编排测试；所有出站依赖均为有状态 fake，不启动 Redis/Nacos 或 Spring wiring。 */
 class RoutePolicyPublicationServiceTest {
@@ -132,6 +133,55 @@ class RoutePolicyPublicationServiceTest {
     }
 
     @Test
+    void committedSnapshotWithFailedClientCompletionRecoversReceiptWithoutReleasingClaim() {
+        FakeRuntimeStore runtime = new FakeRuntimeStore();
+        FakeIdempotencyStore idempotency = new FakeIdempotencyStore();
+        RoutePolicyPublicationService service = service(runtime, idempotency);
+        PublishRoutePolicyCommand command = publish("publish-ambiguous-001", "1.2.3");
+        runtime.failAfterCommitOnce = true;
+
+        RoutePolicyPublicationResult recovered = await(service.publish(command));
+        RoutePolicyPublicationResult replay = await(service.publish(command));
+
+        assertThat(recovered.terminalResult().orElseThrow().outcome()).isEqualTo(ActivationOutcome.ACTIVATED);
+        assertThat(recovered.terminalResult().orElseThrow().revision()).contains(1L);
+        assertThat(replay).isEqualTo(recovered);
+        assertThat(runtime.commitPublicationCalls).isEqualTo(1);
+        assertThat(idempotency.releaseCalls).isZero();
+    }
+
+    @Test
+    void ambiguousCommitWithoutVisibleReceiptKeepsClaimForLaterReconciliation() {
+        FakeRuntimeStore runtime = new FakeRuntimeStore();
+        FakeIdempotencyStore idempotency = new FakeIdempotencyStore();
+        RoutePolicyPublicationService service = service(runtime, idempotency);
+        runtime.failCommitWithoutReceiptOnce = true;
+
+        assertThatThrownBy(() -> await(service.publish(publish("publish-ambiguous-002", "1.2.3"))))
+                .hasRootCauseMessage("commit outcome unknown");
+        assertThat(runtime.commitPublicationCalls).isEqualTo(1);
+        assertThat(idempotency.releaseCalls).isZero();
+    }
+
+    @Test
+    void rollbackWithFailedClientCompletionRecoversItsCommittedReceipt() {
+        FakeRuntimeStore runtime = new FakeRuntimeStore();
+        FakeIdempotencyStore idempotency = new FakeIdempotencyStore();
+        RoutePolicyPublicationService service = service(runtime, idempotency);
+        await(service.publish(publish("publish-rollback-base", "1.2.3")));
+        await(service.publish(publish("publish-rollback-new", "1.3.0")));
+        runtime.failAfterRollbackCommitOnce = true;
+
+        RoutePolicyPublicationResult recovered = await(service.rollback(new RollbackRoutePolicyCommand(
+                "1.2.3", runtime.document("1.2.3").checksum(), new IdempotencyKey("rollback-ambiguous-001"))));
+
+        assertThat(recovered.terminalResult().orElseThrow().outcome()).isEqualTo(ActivationOutcome.ROLLED_BACK);
+        assertThat(recovered.terminalResult().orElseThrow().revision()).contains(3L);
+        assertThat(runtime.commitRollbackCalls).isEqualTo(1);
+        assertThat(idempotency.releaseCalls).isZero();
+    }
+
+    @Test
     void inProgressHasNoTerminalResultAndConcurrentSameOperationHasOneCommitOwner() {
         FakeRuntimeStore runtime = new FakeRuntimeStore();
         FakeIdempotencyStore idempotency = new FakeIdempotencyStore();
@@ -220,8 +270,12 @@ class RoutePolicyPublicationServiceTest {
         private RevisionedActiveSnapshot active;
         private String highestVersion;
         private int commitPublicationCalls;
+        private int commitRollbackCalls;
         private CompletableFuture<Optional<String>> highestGate;
         private boolean returnOlderRevisionOnce;
+        private boolean failAfterCommitOnce;
+        private boolean failCommitWithoutReceiptOnce;
+        private boolean failAfterRollbackCommitOnce;
 
         @Override
         public synchronized CompletionStage<Optional<RevisionedActiveSnapshot>> loadLastKnownGood() {
@@ -239,6 +293,10 @@ class RoutePolicyPublicationServiceTest {
                 ActivationCommitReference reference, StoredRoutePolicyDocument document, int maxHistoryEntries,
                 ActivationCommitReceiptPolicy receiptPolicy) {
             commitPublicationCalls++;
+            if (failCommitWithoutReceiptOnce) {
+                failCommitWithoutReceiptOnce = false;
+                return CompletableFuture.failedFuture(new IllegalStateException("commit outcome unknown"));
+            }
             if (highestVersion != null && com.damai.gateway.domain.DomainValidation.comparePolicyVersions(
                     document.version(), highestVersion) == 0) {
                 if (active != null && active.activeDocument().checksum().equals(document.checksum())) {
@@ -248,6 +306,10 @@ class RoutePolicyPublicationServiceTest {
                 }
             }
             SnapshotCommitResult result = commit(reference, document, SnapshotCommitOutcome.COMMITTED);
+            if (failAfterCommitOnce) {
+                failAfterCommitOnce = false;
+                return CompletableFuture.failedFuture(new IllegalStateException("commit response unavailable"));
+            }
             return CompletableFuture.completedFuture(result);
         }
 
@@ -255,9 +317,14 @@ class RoutePolicyPublicationServiceTest {
         public synchronized CompletionStage<SnapshotCommitResult> commitRollback(
                 ActivationCommitReference reference, StoredRoutePolicyDocument document,
                 ActivationCommitReceiptPolicy receiptPolicy) {
+            commitRollbackCalls++;
             SnapshotCommitResult result = active != null && active.activeDocument().equals(document)
                     ? SnapshotCommitResult.idempotent(active)
                     : commit(reference, document, SnapshotCommitOutcome.COMMITTED);
+            if (failAfterRollbackCommitOnce) {
+                failAfterRollbackCommitOnce = false;
+                return CompletableFuture.failedFuture(new IllegalStateException("rollback response unavailable"));
+            }
             return CompletableFuture.completedFuture(result);
         }
 
