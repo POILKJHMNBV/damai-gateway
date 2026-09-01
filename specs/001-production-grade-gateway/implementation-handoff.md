@@ -23,6 +23,23 @@ specs/001-production-grade-gateway/
 
 在用户明确授权的 task ID 内发现实现缺陷时，自行修正并重跑受影响门禁；如果发现契约缺口、契约矛盾、端口不可实现、相邻任务变更、基线变更或范围扩张，立即停止并报告，不得静默修改。只有生产实现、完整失败序列测试、普通构建、所需 real-infra 证据、跨工件一致性以及独立验收全部通过且无 CRITICAL/HIGH blocker 时，才能把任务改为 `[x]`；原有 `[x]` 本身不是验收证据。
 
+### Dynamic acceptance evidence status table
+
+每个实现切片在任务证据中复制并维护下表。`Status` 只能使用 `PENDING`、`PASS`、`N/A` 或 `BLOCKED`；`N/A` 必须在 `Evidence / reason` 中说明理由，任何 `PENDING` 或 `BLOCKED` 都禁止把任务改为 `[x]`。
+
+| Acceptance evidence | Status | Evidence / reason |
+|---|---|---|
+| Authorized task IDs and dependency order | PENDING | |
+| Complete requirement-to-blocker review chain | PENDING | |
+| Ports represent all required states and recovery outcomes | PENDING | |
+| Complete failure-sequence and cross-task tests | PENDING | |
+| Requirement-to-executed-report evidence mapping | PENDING | |
+| `mvn -B -ntp clean verify` and executed reports | PENDING | |
+| Required per-component real-infrastructure evidence | PENDING | |
+| Cross-artifact consistency | PENDING | |
+| Independent acceptance review without CRITICAL/HIGH findings | PENDING | |
+| Authorized-scope-only change review | PENDING | |
+
 随后执行 $speckit-implement：
 - 只执行用户在当前会话中明确指定的 task ID；没有明确 task ID 时不得自行选择任务。
 - 策略契约必须保持：严格 SemVer 2.0.0 precedence（仅 build metadata 不同属于同一准入版本）、原始小写 64 位 SHA-256、JCS checksum 排除顶层 checksum；公开校验端口只返回安全结果，外部 PUBLISH 只携带有界 raw JSON/idempotency key。完整校验后仅能在 `application.service.routing` 内部签发 package-private `ValidatedRoutePolicyDocument`，内部 package-private `ActivateRoutePolicyCommand` 的 PUBLISH 只能消费该可信产物，不能消费普通 bundle；ROLLBACK 只携带 version/checksum/idempotency key，并从可信历史精确加载原始 JSON 后重新签发可信产物。
@@ -51,7 +68,7 @@ specs/001-production-grade-gateway/
 - 对明确指定的多个 task，遵守 tasks.md 的依赖和顺序。
 - `[RELEASE]` task 不属于常规开发默认范围，只有用户明确要求发布准入时才执行；`[DEV-GATE]` 不得因发布任务延期而跳过。
 - 每完成一项，在 tasks.md 中将对应复选框改为 [x]。
-- 改为 [x] 前，把 checklists/requirements.md 的 Per-slice acceptance record 复制到该任务实现证据并逐项完成；不适用项必须给出理由，不能直接跳过。
+- 改为 [x] 前，把 handoff 中的 Dynamic acceptance evidence status table 复制到该任务实现证据并逐项完成；不适用项使用 `N/A` 并给出理由，不能直接跳过。
 - 一个 coherent task slice 完成后运行一次 `mvn -B -ntp clean verify`。
 - 完成当前会话明确指定的 task ID 后立即停止。
 - 发现其他缺口只记录，不自动进入相邻任务、下一个 task ID 或下一 Phase。

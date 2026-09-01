@@ -71,23 +71,8 @@
 - [x] CHK042 CRITICAL or HIGH findings block completion; in-scope implementation defects are corrected, while contract or scope gaps stop for authorization.
 - [x] CHK043 A task may be marked complete only after implementation, failure-sequence tests, ordinary build, required real-infrastructure evidence, artifact consistency and blocker clearance all pass.
 
-## Per-slice acceptance record
-
-Copy this block into the task evidence for each implementation slice and complete every applicable item before changing a task to `[x]`:
-
-- [ ] ACC001 Authorized task IDs and dependency order are recorded.
-- [ ] ACC002 The complete chain `requirement → provider → consumer → port/type → persistence point → linearization point → failure sequence → test level → task ID → blocker` is recorded.
-- [ ] ACC003 Every required port can represent the specified states, transitions, failures and recovery outcomes; otherwise the slice stopped before production edits.
-- [ ] ACC004 Complete failure-sequence tests, including cross-task sequences, name concrete test methods and assertions at the production linearization point.
-- [ ] ACC005 Evidence maps `requirement/invariant → failure sequence → production linearization point → test method → executed report`.
-- [ ] ACC006 `mvn -B -ntp clean verify` passed and its executed reports are named.
-- [ ] ACC007 Required `mvn -B -ntp verify -Preal-infra` evidence passed per real component, or is explicitly not applicable with a reason.
-- [ ] ACC008 Spec, clarify, plan, data model, contracts, tasks and implementation evidence are mutually consistent.
-- [ ] ACC009 An independent review ignored existing `[x]` marks and found no unresolved CRITICAL or HIGH blocker.
-- [ ] ACC010 Only explicitly authorized task IDs changed; any contract or scope blocker was reported instead of silently repaired.
-
 ## Notes
 
-- The per-slice acceptance record is intentionally unchecked until copied and completed for a concrete implementation slice.
+- This checklist records requirement quality before implementation; dynamic slice evidence is maintained in the status table in `implementation-handoff.md`.
 - Legacy V1 compatibility cannot be certified without sanitized golden test vectors from an existing client/server pair.
 - Environment values remain deployment configuration, not missing product requirements.

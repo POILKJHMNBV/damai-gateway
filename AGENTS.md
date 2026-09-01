@@ -29,6 +29,13 @@ The baseline override wins only for runtime and dependency versions. Functional 
 
 Run `clean verify` after every coherent task slice. Never report completion when it fails.
 
+## Spec Kit checklist compatibility
+
+- `specs/*/checklists/` may contain only pre-implementation requirement-quality gates.
+- Do not place `ACC###` items, per-slice acceptance records or execution-time templates in `checklists/`.
+- Dynamic acceptance evidence must use the status table in `implementation-handoff.md`; do not copy dynamic checkboxes from `requirements.md`.
+- After changing governance documents, run the checklist compatibility check with `mvn -B -ntp -Dtest=SpecKitChecklistGovernanceContractTest test`, followed by the repository's required verification command.
+
 ## Scope discipline
 
 - Implement only task IDs explicitly requested by the user.
