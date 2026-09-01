@@ -363,6 +363,16 @@ UTF-8 JSON；ROLLBACK 字段为模式、严格 SemVer version 与 lowercase chec
 `safeAttributes` 只接受按事件模型显式批准的键集合，不根据键名猜测敏感性；访问决定的
 审计属性采用独立 allowlist，未知键一律拒绝。
 
+### ControlPlaneAuditSourceReference
+
+`ControlPlaneAuditSourceReference` 是控制面审计使用的安全来源引用值对象，不保存原始
+`RoutePolicySourceEvent.sourceId`。它对固定 domain
+`damai.gateway.route-policy.audit-source-reference.v1` 与精确 sourceId 逐字段编码：每字段
+使用 4-byte unsigned big-endian 长度和精确 UTF-8 字节，对完整帧计算 lowercase SHA-256，
+外部值固定为 `source:v1:<64 位小写摘要>`。输入沿用来源事件既有 1～256 字符边界，不 trim、
+不收窄字符集；因此 `/`、`@`、Unicode、长度 1 和长度 256 均总能映射。相同 sourceId 跨
+实例/重启得到相同引用，任一字节变化得到不同引用。
+
 ### ControlPlaneAuditEvent
 
 | Field | Type | Rules |
@@ -373,7 +383,7 @@ UTF-8 JSON；ROLLBACK 字段为模式、严格 SemVer version 与 lowercase chec
 | `decisionCode` | AuditDecisionCode | 必须由 outcome 唯一确定 |
 | `operation` | ControlPlaneAuditOperation | SOURCE_PUBLICATION / STARTUP_RECOVERY，低基数 |
 | `outcome` | ControlPlaneAuditOutcome | 有界枚举，不携带自由文本原因 |
-| `sourceId` | String? | 仅来源发布存在，1～256 安全字符；诊断字段，禁止作为指标 tag |
+| `sourceReference` | ControlPlaneAuditSourceReference? | 仅来源发布存在；由 T029 从原始 sourceId 总定义映射，审计不保存原始值，也不作为指标 tag |
 | `sourceSequence` | Long? | 仅来源发布存在的正数进程内序号，不是 revision |
 | `configVersion`, `configChecksum` | String? | 同时存在或同时为空；只保存真实可读 SemVer 和原 checksum |
 | `revision` | Long? | ACTIVATED/UNCHANGED/RECOVERED 的真实持久化正 revision；其他为空 |
@@ -394,7 +404,9 @@ attributes map。raw JSON、checksum 之外的原始配置、凭据和地址没�
 `AuditEventPublisher.tryPublish(AuditFact)` 并映射 ACCEPTED/SATURATED/UNAVAILABLE；缺失 T080
 publisher 时立即返回 OUTLET_UNAVAILABLE，adapter 异常或无效结果返回 OUTLET_FAILURE。服务
 不缓存、不重试、不等待 broker、不写日志或指标；T029 负责观测，T080 负责有界 buffer、发送
-timeout、Kafka 传输与真实组件证据。
+timeout、Kafka 传输与真实组件证据。T029 在事实构造失败时只记录独立低基数
+`FACT_MAPPING_FAILURE`，不调用该用例、不覆盖发布结果或 snapshot；`OUTLET_FAILURE` 仅表示
+事实已构造后出口抛异常、返回 null 或返回无效出口结果。
 
 ## 11. Unified hard limits
 

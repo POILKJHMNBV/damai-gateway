@@ -20,6 +20,7 @@ import com.damai.gateway.domain.audit.AuditEventType;
 import com.damai.gateway.domain.audit.ControlPlaneAuditEvent;
 import com.damai.gateway.domain.audit.ControlPlaneAuditOperation;
 import com.damai.gateway.domain.audit.ControlPlaneAuditOutcome;
+import com.damai.gateway.domain.audit.ControlPlaneAuditSourceReference;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -30,6 +31,7 @@ import java.time.Instant;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletionStage;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -47,6 +49,8 @@ public final class RoutePolicySourceEventCoordinator {
     public static final String RECOVERY_OBSERVATION_METRIC = "damai.gateway.route.policy.recovery";
     /** 审计接纳观测计数器；tag 仅为固定 AuditRecordingStatus。 */
     public static final String AUDIT_OBSERVATION_METRIC = "damai.gateway.route.policy.audit.recording";
+    /** 审计事实映射失败的独立低基数状态；此状态不表示审计出口失败。 */
+    public static final String FACT_MAPPING_FAILURE = "FACT_MAPPING_FAILURE";
 
     private static final Logger LOGGER = LoggerFactory.getLogger(RoutePolicySourceEventCoordinator.class);
 
@@ -60,6 +64,8 @@ public final class RoutePolicySourceEventCoordinator {
     private final MeterRegistry meterRegistry;
     /** 来源事件 V1 幂等键生成器。 */
     private final SourceEventIdempotencyKeyFactory keyFactory;
+    /** 来源审计引用映射器；默认使用固定算法，测试可注入失败以验证失败归属。 */
+    private final Function<String, ControlPlaneAuditSourceReference> sourceReferenceFactory;
 
     /**
      * 创建协调器并固定所有 application 入站依赖。
@@ -76,11 +82,34 @@ public final class RoutePolicySourceEventCoordinator {
             AuditRecordingUseCase auditRecordingUseCase,
             MeterRegistry meterRegistry,
             SourceEventIdempotencyKeyFactory keyFactory) {
+        this(publicationUseCase, recoveryUseCase, auditRecordingUseCase, meterRegistry, keyFactory,
+                ControlPlaneAuditSourceReference::fromSourceId);
+    }
+
+    /**
+     * 创建可替换来源引用映射器的协调器构造器，仅用于同包失败序列测试。
+     *
+     * @param publicationUseCase 异步发布入站用例
+     * @param recoveryUseCase 异步启动恢复入站用例
+     * @param auditRecordingUseCase 单次有界审计接纳用例
+     * @param meterRegistry 低基数指标注册器
+     * @param keyFactory 来源事件键生成器
+     * @param sourceReferenceFactory 来源 sourceId 到安全引用的确定性映射器
+     */
+    RoutePolicySourceEventCoordinator(
+            RoutePolicyPublicationUseCase publicationUseCase,
+            GatewayRuntimeSnapshotRecoveryUseCase recoveryUseCase,
+            AuditRecordingUseCase auditRecordingUseCase,
+            MeterRegistry meterRegistry,
+            SourceEventIdempotencyKeyFactory keyFactory,
+            Function<String, ControlPlaneAuditSourceReference> sourceReferenceFactory) {
         this.publicationUseCase = Objects.requireNonNull(publicationUseCase, "publicationUseCase must not be null");
         this.recoveryUseCase = Objects.requireNonNull(recoveryUseCase, "recoveryUseCase must not be null");
         this.auditRecordingUseCase = Objects.requireNonNull(auditRecordingUseCase, "auditRecordingUseCase must not be null");
         this.meterRegistry = Objects.requireNonNull(meterRegistry, "meterRegistry must not be null");
         this.keyFactory = Objects.requireNonNull(keyFactory, "keyFactory must not be null");
+        this.sourceReferenceFactory = Objects.requireNonNull(
+                sourceReferenceFactory, "sourceReferenceFactory must not be null");
     }
 
     /**
@@ -244,17 +273,31 @@ public final class RoutePolicySourceEventCoordinator {
         recordAudit(() -> recoveryAuditEvent(ControlPlaneAuditOutcome.RECOVERY_FAILED, null));
     }
 
-    /** 单次调用审计用例并显式观测 accepted/unavailable/saturated/failure，不递归审计失败。 */
+    /**
+     * 先构造审计事实，再单次调用审计用例；事实映射与出口失败必须归入不同状态。
+     *
+     * <p>映射失败说明控制面事实尚未成立，不能伪装成出口失败或调用出口；只有事实已构造后，
+     * 审计用例抛异常、返回 null 或返回 OUTLET_FAILURE 才能计入出口失败。</p>
+     */
     private void recordAudit(Supplier<ControlPlaneAuditEvent> eventSupplier) {
+        ControlPlaneAuditEvent event;
+        try {
+            event = eventSupplier.get();
+        } catch (RuntimeException mappingFailure) {
+            recordAuditMetric(FACT_MAPPING_FAILURE);
+            LOGGER.warn("control-plane audit fact mapping failed status={}", FACT_MAPPING_FAILURE);
+            return;
+        }
+
         AuditRecordingStatus status;
         try {
             AuditRecordingResult result = auditRecordingUseCase.record(
-                    new RecordAuditEventCommand(eventSupplier.get()));
+                    new RecordAuditEventCommand(event));
             status = result == null ? AuditRecordingStatus.OUTLET_FAILURE : result.status();
         } catch (RuntimeException failure) {
             status = AuditRecordingStatus.OUTLET_FAILURE;
         }
-        meterRegistry.counter(AUDIT_OBSERVATION_METRIC, "status", status.name()).increment();
+        recordAuditMetric(status.name());
         if (status == AuditRecordingStatus.ACCEPTED) {
             LOGGER.info("control-plane audit admission status={}", status);
         } else {
@@ -263,7 +306,7 @@ public final class RoutePolicySourceEventCoordinator {
     }
 
     /** 创建来源发布审计事实，只携带真实可读的成对配置元数据与真实 revision。 */
-    private static ControlPlaneAuditEvent sourceAuditEvent(
+    private ControlPlaneAuditEvent sourceAuditEvent(
             RoutePolicySourceEvent event,
             ControlPlaneAuditOutcome outcome,
             RoutePolicyActivationResult terminal) {
@@ -285,7 +328,7 @@ public final class RoutePolicySourceEventCoordinator {
                 classification.decisionCode(),
                 ControlPlaneAuditOperation.SOURCE_PUBLICATION,
                 outcome,
-                event.sourceId(),
+                sourceReferenceFactory.apply(event.sourceId()),
                 event.sequence(),
                 version,
                 checksum,
@@ -332,6 +375,11 @@ public final class RoutePolicySourceEventCoordinator {
     /** 记录固定恢复结果，不携带 revision 或存储异常信息。 */
     private void recordRecoveryMetric(String outcome) {
         meterRegistry.counter(RECOVERY_OBSERVATION_METRIC, "outcome", outcome).increment();
+    }
+
+    /** 记录仅包含固定枚举值的审计观测状态，避免把输入或异常文本带入指标。 */
+    private void recordAuditMetric(String status) {
+        meterRegistry.counter(AUDIT_OBSERVATION_METRIC, "status", status).increment();
     }
 
     /**

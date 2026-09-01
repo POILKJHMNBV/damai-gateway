@@ -11,8 +11,8 @@ import java.util.regex.Pattern;
  * 配置来源、策略激活和启动恢复产生的控制面审计事实。
  *
  * <p>该模型不包含 HTTP status、traceId、requestId、routeId 或请求态 policyVersion，因而不会
- * 把生命周期事件伪装成请求。sourceId 仅是有界诊断字段，禁止作为指标标签；原始 JSON、地址、
- * 凭据和 checksum 之外的配置内容均没有进入本类型的字段通道。</p>
+ * 把生命周期事件伪装成请求。原始 sourceId 只在入站映射时参与摘要，事件仅保存安全来源引用；
+ * 原始 JSON、地址、凭据和 checksum 之外的配置内容均没有进入本类型的字段通道。</p>
  *
  * @param eventId 1～128 个安全标识字符的审计事件唯一标识
  * @param occurredAt 事实发生时间
@@ -20,7 +20,7 @@ import java.util.regex.Pattern;
  * @param decisionCode 与结果严格对应的稳定决策码
  * @param operation 低基数控制面操作分类
  * @param outcome 低基数控制面结果分类
- * @param sourceId 来源发布操作的有界非敏感诊断标识；启动恢复为空
+ * @param sourceReference 来源发布操作的安全确定性引用；启动恢复为空，不保存原始 sourceId
  * @param sourceSequence 来源发布操作的进程内正序号；启动恢复为空且不得作为 revision
  * @param configVersion 可选的真实候选 SemVer；不可读时为空，禁止伪造
  * @param configChecksum 可选的真实候选小写 SHA-256；必须与 configVersion 同时存在
@@ -33,14 +33,12 @@ public record ControlPlaneAuditEvent(
         AuditDecisionCode decisionCode,
         ControlPlaneAuditOperation operation,
         ControlPlaneAuditOutcome outcome,
-        String sourceId,
+        ControlPlaneAuditSourceReference sourceReference,
         Long sourceSequence,
         String configVersion,
         String configChecksum,
         Long revision) implements AuditFact {
 
-    /** 诊断标识只允许不构成 URL、控制字符或结构化日志注入的安全字符。 */
-    private static final Pattern SAFE_DIAGNOSTIC_ID = Pattern.compile("[A-Za-z0-9._:-]{1,256}");
     /** 审计事件标识使用更窄的上限，避免下游 key 或日志字段无界增长。 */
     private static final Pattern SAFE_EVENT_ID = Pattern.compile("[A-Za-z0-9._:-]{1,128}");
     /** 来源发布结果集合。 */
@@ -70,14 +68,13 @@ public record ControlPlaneAuditEvent(
             throw new IllegalArgumentException("operation and outcome do not describe the same control-plane flow");
         }
         if (sourceOperation) {
-            sourceId = DomainValidation.requiredText("sourceId", sourceId);
-            if (!SAFE_DIAGNOSTIC_ID.matcher(sourceId).matches()) {
-                throw new IllegalArgumentException("sourceId must use 1 to 256 safe diagnostic characters");
+            if (sourceReference == null) {
+                throw new IllegalArgumentException("source publication requires a source reference");
             }
             if (sourceSequence == null || sourceSequence <= 0) {
                 throw new IllegalArgumentException("source publication requires a positive sourceSequence");
             }
-        } else if (sourceId != null || sourceSequence != null) {
+        } else if (sourceReference != null || sourceSequence != null) {
             throw new IllegalArgumentException("startup recovery must not carry source diagnostics");
         }
 
@@ -162,7 +159,8 @@ public record ControlPlaneAuditEvent(
         return "ControlPlaneAuditEvent[eventId=" + eventId + ", occurredAt=" + occurredAt
                 + ", eventType=" + eventType + ", decisionCode=" + decisionCode
                 + ", operation=" + operation + ", outcome=" + outcome
-                + ", sourcePresent=" + (sourceId != null) + ", sourceSequencePresent=" + (sourceSequence != null)
+                + ", sourceReferencePresent=" + (sourceReference != null)
+                + ", sourceSequencePresent=" + (sourceSequence != null)
                 + ", configMetadataPresent=" + (configVersion != null) + ", revisionPresent=" + (revision != null) + "]";
     }
 }

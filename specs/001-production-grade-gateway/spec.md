@@ -30,6 +30,7 @@
 - `StoredActivationResult` 的成功终态必须显式携带生成该提交回执的 `ActivationCommitReference`；T025 在 application 内生成一次并把同一引用同时交给 `RuntimeSnapshotStore` 原子提交和幂等 `complete`。T028 只能持久化、校验和按调用方提供的引用查找 receipt，不得从幂等键、fingerprint、version、checksum 或 revision 重复推导 application 私有 reference。幂等完成写入时必须在同一原子操作中保证对应 receipt 的过期时间不早于该完成记录的过期时间；receipt 不存在、已过期或无法满足覆盖关系时，完成失败且不得释放已发生持久化提交的 claim。
 - application 必须提供启动恢复入站用例 `GatewayRuntimeSnapshotRecoveryUseCase`。其实现调用 `RuntimeSnapshotStore.loadLastKnownGood()`，对返回的精确 raw JSON 重新执行完整 schema、映射、语义和 JCS/checksum 校验，并以持久化 `revision` 更新 T025 持有的同一个 `GatewayRuntimeSnapshot`；空、不可用或非法快照保留当前有效 snapshot。恢复不得分配新 revision、写入 receipt 或创建/完成幂等记录。T029 生命周期协调器只依赖该 `application.port.in` 用例调用恢复；interfaces 不得依赖 `application.port.out`。
 - T029 对带候选的 `RoutePolicySourceEvent` 使用固定 `SOURCE_EVENT_KEY_V1_DOMAIN = "damai.gateway.route-policy.source-event.v1"` 生成来源事件幂等键：按 `[domain, sourceId, exactRawJson]` 顺序逐字段编码，每个字段使用精确 UTF-8 字节和 4-byte unsigned big-endian 长度前缀，对完整帧计算小写 SHA-256。`sequence` 不进入帧，只用于事件诊断和到达顺序；sourceId 与精确原文相同的事件必须跨重启得到相同键，任何原文空白或来源变化都必须改变键。EMPTY/REJECTED/UNAVAILABLE 等无候选事件不生成发布幂等键。
+- 控制面审计不得直接保存 `RoutePolicySourceEvent.sourceId`。T029 使用 `ControlPlaneAuditSourceReference` 将固定域 `damai.gateway.route-policy.audit-source-reference.v1` 与精确 sourceId 组成逐字段 4-byte unsigned big-endian 长度前缀、精确 UTF-8 帧，计算 lowercase SHA-256，并以 `source:v1:<64 位小写摘要>` 保存。该映射对既有合法 sourceId 值域（包括 `/`、`@`、Unicode、长度 1 和 256）总定义；同一 sourceId 跨实例/重启稳定，任一字节变化则引用变化。`ControlPlaneAuditEvent` 的字段语义改为安全 `sourceReference`，不得在 toString、日志或指标中输出原始 sourceId。
 
 ### Session 2026-08-31 — Real-infrastructure integration testing
 
@@ -192,11 +193,12 @@
   不缓存、不重试、不等待 Kafka。T080 未安装时必须可注入显式 unavailable provider，并立即
   返回 `OUTLET_UNAVAILABLE`；出口饱和、不可用或异常分别返回稳定低基数状态，由 T029 写指标
   和安全结构化日志。不得静默成功，也不得为审计出口失败递归产生审计事件。
-- `ControlPlaneAuditEvent` 只允许有界 operation/outcome、可选 sourceId/sequence、真实可读的
-  configVersion/checksum 和持久化 revision。sourceId 仅用于诊断，不得成为指标 tag；raw JSON、
+- `ControlPlaneAuditEvent` 只允许有界 operation/outcome、可选安全 sourceReference/sequence、真实可读的
+  configVersion/checksum 和持久化 revision。原始 sourceId 只在 T029 映射阶段短暂存在，不得直接
+  进入审计事实或成为指标 tag；raw JSON、
   checksum 之外的配置内容、凭据和地址不得进入指标、日志或审计。T080 负责 Kafka adapter、
   有界 buffer、发送 timeout、失败指标和真实 Kafka 证据；T029 不负责 broker 传输。
-- T029 的可用来源事件必须先按 `contracts/phase3-cross-task-contracts.md` 计算稳定来源事件幂等键，再把原始候选与该键交给 `RoutePolicyPublicationUseCase`；source adapter 只提供 sourceId、sequence 和精确 raw JSON，不参与幂等键或提交回执生成。
+- T029 的可用来源事件必须先按 `contracts/phase3-cross-task-contracts.md` 计算稳定来源事件幂等键，再把原始候选与该键交给 `RoutePolicyPublicationUseCase`；source adapter 只提供 sourceId、sequence 和精确 raw JSON，不参与幂等键或提交回执生成。事实构造失败使用独立低基数 `FACT_MAPPING_FAILURE` 观测，不归类为 `OUTLET_FAILURE`；仅在事实成功构造后审计用例抛异常、返回 null 或返回 `OUTLET_FAILURE` 时记录出口失败。
 - 启动恢复由 T029 生命周期协调器调用 `GatewayRuntimeSnapshotRecoveryUseCase` 完成；恢复服务只消费 `RuntimeSnapshotStore.loadLastKnownGood()` 的持久化事实并更新既有 application snapshot，不把恢复伪装成发布、回滚或来源事件。
 
 统一硬上限由 `DomainLimits`、领域构造器与 JSON Schema 同时执行，外部策略不得提高：

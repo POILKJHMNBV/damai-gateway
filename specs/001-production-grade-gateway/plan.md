@@ -176,9 +176,15 @@ Filter 顺序必须用常量和架构测试固定：
   不缓存、不重试、不等待 Kafka。T029 根据结果写低基数 `auditRecordingStatus` 指标和安全日志，
   不递归审计出口失败。
 - 控制面事实使用独立 `ControlPlaneAuditEvent`，不含 traceId/requestId/routeId/HTTP status/
-  latency/request policyVersion；允许字段仅为有界 operation/outcome、诊断 sourceId/sequence、
-  真实可读 configVersion/checksum 和持久化 revision。sourceId 不是指标 tag，raw JSON、地址、
+  latency/request policyVersion；允许字段仅为有界 operation/outcome、安全 sourceReference/sequence、
+  真实可读 configVersion/checksum 和持久化 revision。原始 sourceId 不是指标 tag，也不进入审计事实；raw JSON、地址、
   凭据和 checksum 之外的配置内容不进入日志或审计。
+- T029 将合法来源事件的 exact sourceId 映射为 `ControlPlaneAuditSourceReference`：固定 domain 为
+  `damai.gateway.route-policy.audit-source-reference.v1`，按 `[domain, exactSourceId]` 逐字段使用
+  4-byte unsigned big-endian 长度和精确 UTF-8 字节计算 lowercase SHA-256，外部值为
+  `source:v1:<64 位小写摘要>`；该映射覆盖既有 1～256 sourceId 值域，不收窄 `/`、`@` 或 Unicode。
+  事实映射失败只记 `FACT_MAPPING_FAILURE`，不调用审计出口或改变发布结果；出口异常/null/无效结果才记
+  `OUTLET_FAILURE`。
 - T029 对 `AVAILABLE` source event 生成发布幂等键，固定 domain 为
   `damai.gateway.route-policy.source-event.v1`，帧字段严格为 `[domain, sourceId, exactRawJson]`。
   每个字段用精确 UTF-8 字节加 4-byte unsigned big-endian 长度前缀编码，整帧 SHA-256 输出小写
@@ -195,8 +201,8 @@ Filter 顺序必须用常量和架构测试固定：
 | Startup recovery inbound use case | T025 application service owns `GatewayRuntimeSnapshotRecoveryUseCase` and the existing snapshot holder | T029 lifecycle coordinator invokes `application.port.in` only | Load LKG, rerun full validation, replace the same snapshot only by persisted revision; no new revision/receipt/idempotency record | Application recovery contract before T029; T029 lifecycle wiring |
 | `RoutePolicySourceEvent` raw event | T026 Nacos source and T027 local source emit bounded `sourceId`, `sequence`, status and exact raw candidate | T029 config ingress/lifecycle coordinator | Source adapters do not validate, publish, or calculate activation keys; `sequence` is diagnostic only | T026/T027 providers; T029 consumer |
 | T029 source-event idempotency key V1 | T029 application-facing coordinator computes `SHA-256(frame(domain, sourceId, exactRawJson))` | `RoutePolicyPublicationUseCase` as the activation idempotency key input | Fixed domain, UTF-8 exact bytes, 4-byte unsigned big-endian length framing; stable across restart; sequence excluded | T029 definition and T032 vector tests |
-| Control-plane audit fact | domain `ControlPlaneAuditEvent` supplies a request-independent discriminant | T029 constructs it; `AuditRecordingUseCase` accepts it; T080 serializes it | No fabricated HTTP/request fields; fixed event/decision/outcome mapping; sourceId diagnostic only | T029 prerequisite contract; T029 observation mapping |
-| Bounded audit admission | application `AuditRecordingService` provides `AuditRecordingUseCase` | T029 interfaces consumer; T080 `AuditEventPublisher` provider when installed | Missing outlet fails immediately; one non-blocking bounded try, no retry/cache; explicit accepted/unavailable/saturated/failure | T029 application boundary; T080 Kafka transport |
+| Control-plane audit fact | domain `ControlPlaneAuditEvent` supplies a request-independent discriminant and typed `ControlPlaneAuditSourceReference` | T029 maps sourceId and constructs it; `AuditRecordingUseCase` accepts it; T080 serializes it | No fabricated HTTP/request fields; sourceId mapping is total over the existing 1–256 value domain; fixed event/decision/outcome mapping; raw sourceId absent from fact | T029 blocker remediation; T029 observation mapping |
+| Bounded audit admission | application `AuditRecordingService` provides `AuditRecordingUseCase` | T029 interfaces consumer; T080 `AuditEventPublisher` provider when installed | Fact mapping failure is `FACT_MAPPING_FAILURE` before outlet invocation; missing outlet fails immediately; one non-blocking bounded try, no retry/cache; outlet statuses remain accepted/unavailable/saturated/failure | T029 application boundary; T080 Kafka transport |
 
 ### 6.1 Phase 2 contract closure
 

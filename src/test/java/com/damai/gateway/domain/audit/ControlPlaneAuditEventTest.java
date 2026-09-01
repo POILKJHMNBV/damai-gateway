@@ -26,6 +26,9 @@ class ControlPlaneAuditEventTest {
         assertFalse(fieldNames.contains("latencyMs"));
         assertFalse(fieldNames.contains("policyVersion"));
         assertFalse(fieldNames.contains("safeAttributes"));
+        org.assertj.core.api.Assertions.assertThat(fieldNames)
+                .contains("sourceReference")
+                .doesNotContain("sourceId");
     }
 
     @Test
@@ -114,7 +117,7 @@ class ControlPlaneAuditEventTest {
                 AuditDecisionCode.CONFIG_RECOVERED,
                 ControlPlaneAuditOperation.STARTUP_RECOVERY,
                 ControlPlaneAuditOutcome.RECOVERED,
-                "nacos:gateway:policy",
+                ControlPlaneAuditSourceReference.fromSourceId("nacos:gateway:policy"),
                 1L,
                 null,
                 null,
@@ -146,18 +149,8 @@ class ControlPlaneAuditEventTest {
         assertFalse(event.toString().contains("nacos:gateway:policy"));
         assertFalse(event.toString().contains("1.2.3"));
         assertFalse(event.toString().contains(CHECKSUM));
-        assertThrows(IllegalArgumentException.class, () -> new ControlPlaneAuditEvent(
-                "audit-7",
-                NOW,
-                AuditEventType.CONFIG_REJECTED,
-                AuditDecisionCode.CONFIG_REJECTED,
-                ControlPlaneAuditOperation.SOURCE_PUBLICATION,
-                ControlPlaneAuditOutcome.SOURCE_REJECTED,
-                "https://host/config",
-                1L,
-                null,
-                null,
-                null));
+        assertThrows(IllegalArgumentException.class,
+                () -> new ControlPlaneAuditSourceReference("https://host/config"));
     }
 
     private static ControlPlaneAuditEvent sourceEvent(
@@ -174,7 +167,7 @@ class ControlPlaneAuditEventTest {
                 decisionCode,
                 ControlPlaneAuditOperation.SOURCE_PUBLICATION,
                 outcome,
-                "nacos:gateway:policy",
+                ControlPlaneAuditSourceReference.fromSourceId("nacos:gateway:policy"),
                 3L,
                 version,
                 checksum,

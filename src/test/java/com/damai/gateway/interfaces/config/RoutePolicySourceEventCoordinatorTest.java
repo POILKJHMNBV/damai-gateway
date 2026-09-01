@@ -18,6 +18,7 @@ import com.damai.gateway.application.port.in.routing.RoutePolicySourceEvent;
 import com.damai.gateway.application.port.in.routing.RoutePolicySourceEventStatus;
 import com.damai.gateway.domain.audit.ControlPlaneAuditEvent;
 import com.damai.gateway.domain.audit.ControlPlaneAuditOutcome;
+import com.damai.gateway.domain.audit.ControlPlaneAuditSourceReference;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
@@ -36,6 +37,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 @ExtendWith(OutputCaptureExtension.class)
 class RoutePolicySourceEventCoordinatorTest {
@@ -61,6 +63,46 @@ class RoutePolicySourceEventCoordinatorTest {
                     .isEqualTo(new SourceEventIdempotencyKeyFactory().create(event).orElseThrow());
         });
         assertThat(audit.commands).isEmpty();
+    }
+
+    @Test
+    void legalSourceIdsPublishAndCreateValidAuditFacts() {
+        for (String sourceId : new String[] {"/", "@", "来源", "x", "x".repeat(256)}) {
+            var publication = new PublicationStub(completed(ActivationOutcome.ACTIVATED));
+            var audit = new AuditStub(AuditRecordingStatus.ACCEPTED);
+            var coordinator = coordinator(publication, new RecoveryStub(), audit, new SimpleMeterRegistry());
+            var event = RoutePolicySourceEvent.available(
+                    sourceId, 1, new RoutePolicyCandidate(RAW_JSON));
+
+            coordinator.onSourceEvent(event);
+
+            assertThat(publication.commands).hasSize(1);
+            assertThat(audit.commands).singleElement().satisfies(command -> {
+                var fact = (ControlPlaneAuditEvent) command.event();
+                assertThat(fact.sourceReference()).isInstanceOf(ControlPlaneAuditSourceReference.class);
+                assertThat(fact.sourceReference().value()).startsWith("source:v1:");
+                assertThat(fact.sourceReference().value()).doesNotContain(sourceId);
+            });
+        }
+    }
+
+    @Test
+    void sequenceDoesNotChangePublicationKeyOrAuditSourceReference() {
+        var first = RoutePolicySourceEvent.available(SOURCE_ID, 1, new RoutePolicyCandidate(RAW_JSON));
+        var later = RoutePolicySourceEvent.available(SOURCE_ID, Long.MAX_VALUE, new RoutePolicyCandidate(RAW_JSON));
+        var firstAudit = new AuditStub(AuditRecordingStatus.ACCEPTED);
+        var laterAudit = new AuditStub(AuditRecordingStatus.ACCEPTED);
+
+        coordinator(new PublicationStub(completed(ActivationOutcome.ACTIVATED)), new RecoveryStub(),
+                firstAudit, new SimpleMeterRegistry()).onSourceEvent(first);
+        coordinator(new PublicationStub(completed(ActivationOutcome.ACTIVATED)), new RecoveryStub(),
+                laterAudit, new SimpleMeterRegistry()).onSourceEvent(later);
+
+        assertThat(new SourceEventIdempotencyKeyFactory().create(first))
+                .isEqualTo(new SourceEventIdempotencyKeyFactory().create(later));
+        assertThat(firstAudit.commands).singleElement().satisfies(command ->
+                assertThat(((ControlPlaneAuditEvent) command.event()).sourceReference())
+                        .isEqualTo(((ControlPlaneAuditEvent) laterAudit.commands.get(0).event()).sourceReference()));
     }
 
     @Test
@@ -111,6 +153,26 @@ class RoutePolicySourceEventCoordinatorTest {
                     "status", "AVAILABLE", "outcome", "FAILURE")).isEqualTo(1.0);
             assertThat(audit.outcomes()).containsExactly(ControlPlaneAuditOutcome.PUBLICATION_FAILED);
         }
+    }
+
+    @Test
+    void delayedPublicationFailureDoesNotBlockAndIsObservedAfterCompletion() {
+        var pending = new CompletableFuture<RoutePolicyPublicationResult>();
+        var registry = new SimpleMeterRegistry();
+        var audit = new AuditStub(AuditRecordingStatus.ACCEPTED);
+        var coordinator = coordinator(new PendingPublication(pending), new RecoveryStub(), audit, registry);
+
+        // 未完成的异步端口不能阻塞来源事件线程；完成前也不得提前制造失败事实。
+        assertTimeoutPreemptively(Duration.ofSeconds(1), () -> coordinator.onSourceEvent(available(1)));
+        assertThat(registry.find(RoutePolicySourceEventCoordinator.SOURCE_OBSERVATION_METRIC).counters())
+                .isEmpty();
+        assertThat(audit.commands).isEmpty();
+
+        pending.completeExceptionally(new IllegalStateException("secret delayed publication failure"));
+
+        assertThat(counter(registry, RoutePolicySourceEventCoordinator.SOURCE_OBSERVATION_METRIC,
+                "status", "AVAILABLE", "outcome", "FAILURE")).isEqualTo(1.0);
+        assertThat(audit.outcomes()).containsExactly(ControlPlaneAuditOutcome.PUBLICATION_FAILED);
     }
 
     @Test
@@ -176,6 +238,30 @@ class RoutePolicySourceEventCoordinatorTest {
     }
 
     @Test
+    void delayedRecoveryFailureDoesNotBlockAndIsObservedAfterCompletion() {
+        var pending = new CompletableFuture<GatewayRuntimeSnapshotRecoveryResult>();
+        var registry = new SimpleMeterRegistry();
+        var audit = new AuditStub(AuditRecordingStatus.ACCEPTED);
+        var coordinator = coordinator(
+                new PublicationStub(RoutePolicyPublicationResult.inProgress()),
+                () -> pending,
+                audit,
+                registry);
+
+        // Spring ready 监听器只注册完成观察，不等待存储恢复结束。
+        assertTimeoutPreemptively(Duration.ofSeconds(1), coordinator::recoverOnApplicationReady);
+        assertThat(registry.find(RoutePolicySourceEventCoordinator.RECOVERY_OBSERVATION_METRIC).counters())
+                .isEmpty();
+        assertThat(audit.commands).isEmpty();
+
+        pending.completeExceptionally(new IllegalStateException("secret delayed recovery failure"));
+
+        assertThat(counter(registry, RoutePolicySourceEventCoordinator.RECOVERY_OBSERVATION_METRIC,
+                "outcome", "FAILURE")).isEqualTo(1.0);
+        assertThat(audit.outcomes()).containsExactly(ControlPlaneAuditOutcome.RECOVERY_FAILED);
+    }
+
+    @Test
     void auditUnavailableSaturatedFailureAndExceptionNeverHideTheSourceResult() {
         for (var status : new AuditRecordingStatus[] {
                 AuditRecordingStatus.OUTLET_UNAVAILABLE,
@@ -203,6 +289,49 @@ class RoutePolicySourceEventCoordinatorTest {
     }
 
     @Test
+    void nullAuditResultMapsToOutletFailureAfterFactConstruction() {
+        var registry = new SimpleMeterRegistry();
+        var publication = new PublicationStub(completed(ActivationOutcome.ACTIVATED));
+        var auditCalls = new int[] {0};
+
+        coordinator(publication, new RecoveryStub(), command -> {
+            auditCalls[0]++;
+            return null;
+        }, registry).onSourceEvent(available(3));
+
+        assertThat(publication.commands).hasSize(1);
+        assertThat(auditCalls[0]).isEqualTo(1);
+        assertThat(counter(registry, RoutePolicySourceEventCoordinator.AUDIT_OBSERVATION_METRIC,
+                "status", AuditRecordingStatus.OUTLET_FAILURE.name())).isEqualTo(1.0);
+    }
+
+    @Test
+    void mappingFailureUsesFactMappingFailureAndDoesNotCallAuditOutlet() {
+        var registry = new SimpleMeterRegistry();
+        var publication = new PublicationStub(completed(ActivationOutcome.ACTIVATED));
+        var audit = new AuditStub(AuditRecordingStatus.ACCEPTED);
+        var coordinator = coordinator(
+                publication,
+                new RecoveryStub(),
+                audit,
+                registry,
+                sourceId -> {
+                    throw new IllegalStateException("mapping failure must not leak");
+                });
+
+        coordinator.onSourceEvent(available(1));
+
+        assertThat(publication.commands).hasSize(1);
+        assertThat(audit.commands).isEmpty();
+        assertThat(counter(registry, RoutePolicySourceEventCoordinator.AUDIT_OBSERVATION_METRIC,
+                "status", RoutePolicySourceEventCoordinator.FACT_MAPPING_FAILURE)).isEqualTo(1.0);
+        assertThat(counter(registry, RoutePolicySourceEventCoordinator.AUDIT_OBSERVATION_METRIC,
+                "status", AuditRecordingStatus.OUTLET_FAILURE.name())).isZero();
+        assertThat(counter(registry, RoutePolicySourceEventCoordinator.SOURCE_OBSERVATION_METRIC,
+                "status", "AVAILABLE", "outcome", ActivationOutcome.ACTIVATED.name())).isEqualTo(1.0);
+    }
+
+    @Test
     void logsMetricsAndAuditNeverContainRawJsonOrHighCardinalityTags(CapturedOutput output) {
         var registry = new SimpleMeterRegistry();
         var audit = new AuditStub(AuditRecordingStatus.OUTLET_UNAVAILABLE);
@@ -216,9 +345,11 @@ class RoutePolicySourceEventCoordinatorTest {
         });
         assertThat(registry.getMeters()).allSatisfy(meter -> {
             assertThat(meter.getId().getTags()).extracting(tag -> tag.getKey())
-                    .doesNotContain("sourceId", "version", "checksum", "exception");
+                    .doesNotContain("sourceId", "sourceReference", "version", "checksum", "exception");
             assertThat(meter.getId().getTags()).extracting(tag -> tag.getValue())
                     .doesNotContain(SOURCE_ID, CHECKSUM, RAW_JSON);
+            assertThat(meter.getId().getTags()).extracting(tag -> tag.getValue())
+                    .noneMatch(value -> value.startsWith("source:v1:"));
         });
     }
 
@@ -267,6 +398,17 @@ class RoutePolicySourceEventCoordinatorTest {
                 publication, recovery, audit, registry, new SourceEventIdempotencyKeyFactory());
     }
 
+    private static RoutePolicySourceEventCoordinator coordinator(
+            RoutePolicyPublicationUseCase publication,
+            GatewayRuntimeSnapshotRecoveryUseCase recovery,
+            AuditRecordingUseCase audit,
+            SimpleMeterRegistry registry,
+            java.util.function.Function<String, ControlPlaneAuditSourceReference> sourceReferenceFactory) {
+        return new RoutePolicySourceEventCoordinator(
+                publication, recovery, audit, registry, new SourceEventIdempotencyKeyFactory(),
+                sourceReferenceFactory);
+    }
+
     private static double counter(SimpleMeterRegistry registry, String name, String... tags) {
         Counter counter = registry.find(name).tags(tags).counter();
         return counter == null ? 0.0 : counter.count();
@@ -313,6 +455,24 @@ class RoutePolicySourceEventCoordinatorTest {
                 case ASYNCHRONOUS -> CompletableFuture.failedFuture(
                         new IllegalStateException("secret async failure text"));
             };
+        }
+
+        @Override
+        public CompletionStage<RoutePolicyPublicationResult> rollback(RollbackRoutePolicyCommand command) {
+            throw new AssertionError("source coordination must never call rollback");
+        }
+    }
+
+    private static final class PendingPublication implements RoutePolicyPublicationUseCase {
+        private final CompletionStage<RoutePolicyPublicationResult> pending;
+
+        private PendingPublication(CompletionStage<RoutePolicyPublicationResult> pending) {
+            this.pending = pending;
+        }
+
+        @Override
+        public CompletionStage<RoutePolicyPublicationResult> publish(PublishRoutePolicyCommand command) {
+            return pending;
         }
 
         @Override

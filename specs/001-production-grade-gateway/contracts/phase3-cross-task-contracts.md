@@ -93,8 +93,18 @@ T029 MUST call `AuditRecordingUseCase`; `interfaces.config` MUST NOT depend on
 - `GatewayAuditEvent` remains the request fact and keeps mandatory traceId, requestId, routeId,
   HTTP status, latency and request policy version validation.
 - `ControlPlaneAuditEvent` is the configuration lifecycle fact and has no request fields. It carries
-  only bounded operation/outcome, optional source diagnostics, real readable config version/checksum,
-  and a persisted revision when the inbound result proves one.
+  only bounded operation/outcome, an optional typed `ControlPlaneAuditSourceReference` and source
+  sequence, real readable config version/checksum, and a persisted revision when the inbound result
+  proves one. The raw sourceId is never stored in the fact.
+
+`ControlPlaneAuditSourceReference` is produced at the T029 fact-mapping boundary. Its fixed domain is
+`damai.gateway.route-policy.audit-source-reference.v1`; the frame is
+`[domain, exactSourceId]`, with every field encoded as a 4-byte unsigned big-endian length followed
+by exact UTF-8 bytes. The external value is `source:v1:<64 lowercase hex SHA-256>`. The mapping is
+total over the existing `RoutePolicySourceEvent.sourceId` domain after its existing trim and 1–256
+character validation, including `/`, `@`, Unicode, and both length boundaries. Equal sourceId values
+produce equal references across instances/restarts; any sourceId byte change produces a different
+reference.
 
 The fixed control-plane mapping is:
 
@@ -113,9 +123,11 @@ The fixed control-plane mapping is:
 | recovery STORE_UNAVAILABLE or exception | DEPENDENCY_FAILURE / DEPENDENCY_FAILURE | dependency-failure metric/log |
 | recovery EMPTY or STALE | no audit | unchanged-state metric/log only |
 
-`sourceId` MAY be recorded as a bounded diagnostic field but MUST NOT be a metric tag. Metrics use
-only bounded source status, operation, outcome, and audit-recording status. Raw JSON, configuration
-content other than checksum, credentials, and addresses MUST NOT enter logs or audit facts.
+The raw `sourceId` MUST NOT be recorded in audit facts, logs, or metric tags. Metrics use only bounded
+source status, operation, outcome, and audit-recording status. Raw JSON, configuration content other
+than checksum, credentials, and addresses MUST NOT enter logs or audit facts. If sourceId-to-fact
+mapping fails, T029 records the separate low-cardinality `FACT_MAPPING_FAILURE` status, does not call
+`AuditRecordingUseCase`, and does not alter the already observed publication result or snapshot.
 
 ## 6. T029/T080 bounded provider boundary
 
@@ -125,7 +137,10 @@ wait. Before T080 exists, the composition root MUST inject its explicit unavaila
 returns `OUTLET_UNAVAILABLE` immediately. Once T080 exists, the composition root injects the Kafka
 publisher instead.
 
-T029 records low-cardinality metrics and safe structured logs for ACCEPTED, OUTLET_UNAVAILABLE,
-OUTLET_SATURATED, and OUTLET_FAILURE. It MUST NOT silently report success and MUST NOT recursively
-audit an audit-outlet failure. T080 owns the bounded buffer, send timeout, Kafka serialization and
-real-Kafka evidence; an ACCEPTED admission result does not claim broker persistence.
+T029 records low-cardinality metrics and safe structured logs for FACT_MAPPING_FAILURE, ACCEPTED,
+OUTLET_UNAVAILABLE, OUTLET_SATURATED, and OUTLET_FAILURE. FACT_MAPPING_FAILURE is a fact-construction
+failure and is recorded before any outlet call. OUTLET_FAILURE is reserved for a successfully
+constructed fact followed by an audit-use-case exception, null result, or invalid outlet result. T029
+MUST NOT silently report success or recursively audit an audit-outlet failure. T080 owns the bounded
+buffer, send timeout, Kafka serialization and real-Kafka evidence; an ACCEPTED admission result does
+not claim broker persistence.

@@ -5,7 +5,11 @@ import com.damai.gateway.application.port.in.routing.GatewayRuntimeSnapshotRecov
 import com.damai.gateway.application.port.in.routing.RoutePolicyPublicationUseCase;
 import com.damai.gateway.application.port.out.PolicyActivationIdempotencyStore;
 import com.damai.gateway.application.port.out.RuntimeSnapshotStore;
+import com.damai.gateway.application.service.audit.AuditRecordingService;
+import com.damai.gateway.application.service.routing.RoutePolicyPublicationService;
+import com.damai.gateway.infrastructure.redis.RedisPolicyActivationIdempotencyStore;
 import com.damai.gateway.infrastructure.redis.RedisRuntimeStoreConfiguration;
+import com.damai.gateway.infrastructure.redis.RedisRuntimeSnapshotStore;
 import com.damai.gateway.interfaces.config.RoutePolicySourceEventCoordinator;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -41,6 +45,14 @@ class RoutePolicyControlPlaneConfigurationTest {
             assertThat(context).hasSingleBean(GatewayRuntimeSnapshotRecoveryUseCase.class);
             assertThat(context).hasSingleBean(AuditRecordingUseCase.class);
             assertThat(context).hasSingleBean(RoutePolicySourceEventCoordinator.class);
+            assertThat(context.getBean(RuntimeSnapshotStore.class))
+                    .isInstanceOf(RedisRuntimeSnapshotStore.class);
+            assertThat(context.getBean(PolicyActivationIdempotencyStore.class))
+                    .isInstanceOf(RedisPolicyActivationIdempotencyStore.class);
+            assertThat(context.getBean(RoutePolicyPublicationUseCase.class))
+                    .isInstanceOf(RoutePolicyPublicationService.class);
+            assertThat(context.getBean(AuditRecordingUseCase.class))
+                    .isInstanceOf(AuditRecordingService.class);
         });
     }
 }
