@@ -4,6 +4,7 @@ import com.damai.gateway.application.port.out.SecretMaterial;
 import com.damai.gateway.application.port.in.access.AccessEvaluationQuery;
 import com.damai.gateway.application.port.in.access.AccessEvaluationUseCase;
 import com.damai.gateway.application.port.in.audit.AuditRecordingResult;
+import com.damai.gateway.application.port.in.audit.AuditRecordingStatus;
 import com.damai.gateway.application.port.in.audit.AuditRecordingUseCase;
 import com.damai.gateway.application.port.in.audit.RecordAuditEventCommand;
 import com.damai.gateway.application.port.in.release.CanarySelectionQuery;
@@ -32,6 +33,9 @@ import com.damai.gateway.domain.access.AuthenticationMode;
 import com.damai.gateway.domain.access.SecurityPolicy;
 import com.damai.gateway.domain.audit.AuditDecisionCode;
 import com.damai.gateway.domain.audit.AuditEventType;
+import com.damai.gateway.domain.audit.ControlPlaneAuditEvent;
+import com.damai.gateway.domain.audit.ControlPlaneAuditOperation;
+import com.damai.gateway.domain.audit.ControlPlaneAuditOutcome;
 import com.damai.gateway.domain.audit.GatewayAuditEvent;
 import com.damai.gateway.domain.release.CanaryHashKey;
 import com.damai.gateway.domain.release.CanaryPolicy;
@@ -178,8 +182,7 @@ class ApplicationContractsTest {
                 ActivationOutcome.ACTIVATED, " ", CHECKSUM, 1L, "ACTIVATED", NOW));
         assertThrows(NullPointerException.class, () -> new RoutePolicyActivationResult(
                 ActivationOutcome.ACTIVATED, "1.0.0", CHECKSUM, 1L, null, NOW));
-        assertThrows(IllegalArgumentException.class, () -> new AuditRecordingResult(true, " "));
-        assertThrows(NullPointerException.class, () -> new AuditRecordingResult(true, null));
+        assertThrows(IllegalArgumentException.class, () -> new AuditRecordingResult(null));
     }
 
     @Test
@@ -257,13 +260,26 @@ class ApplicationContractsTest {
     }
 
     @Test
-    void auditCommandAcceptsOnlyDomainEvent() {
+    void auditCommandAcceptsRequestAndControlPlaneFactsThroughDiscriminatedBoundary() {
         GatewayAuditEvent event = new GatewayAuditEvent("event", NOW, "trace", "request", "route",
                 AuditEventType.RATE_LIMITED, AuditDecisionCode.RATE_LIMITED, null, null, "channel", 429, 12,
                 "v1", Map.of("policyId", "traffic-v1"));
         RecordAuditEventCommand command = new RecordAuditEventCommand(event);
+        ControlPlaneAuditEvent controlPlaneEvent = new ControlPlaneAuditEvent(
+                "control-event",
+                NOW,
+                AuditEventType.CONFIG_REJECTED,
+                AuditDecisionCode.CONFIG_EMPTY,
+                ControlPlaneAuditOperation.SOURCE_PUBLICATION,
+                ControlPlaneAuditOutcome.SOURCE_EMPTY,
+                "local-static-disaster-recovery",
+                1L,
+                null,
+                null,
+                null);
 
         assertEquals(AuditEventType.RATE_LIMITED, command.event().eventType());
+        assertEquals(controlPlaneEvent, new RecordAuditEventCommand(controlPlaneEvent).event());
         assertThrows(IllegalArgumentException.class, () -> new RecordAuditEventCommand(null));
     }
 
@@ -291,8 +307,7 @@ class ApplicationContractsTest {
                 new TrafficDecision(TrafficDecisionType.ALLOW, query.identity().routeId(), 1, null, "ALLOWED"));
         CanarySelectionUseCase canary = query -> new CanarySelectionResult(
                 query.policy().stableTarget(), false, "STABLE");
-        AuditRecordingUseCase audit = command ->
-                CompletableFuture.completedFuture(new AuditRecordingResult(true, "ACCEPTED"));
+        AuditRecordingUseCase audit = command -> new AuditRecordingResult(AuditRecordingStatus.ACCEPTED);
 
         assertTrue(validation.validate(new ValidateRoutePolicyCommand(new RoutePolicyCandidate("{}"))).valid());
         assertEquals(ActivationOutcome.ACTIVATED, publication.rollback(new RollbackRoutePolicyCommand(
@@ -305,7 +320,7 @@ class ApplicationContractsTest {
                 .toCompletableFuture().getNow(null).decisionCode());
         assertFalse(canary.select(new CanarySelectionQuery(
                 new TrafficIdentity("route", null, null, null, null), canaryPolicy())).canary());
-        assertTrue(audit.record(new RecordAuditEventCommand(event())).toCompletableFuture().getNow(null).accepted());
+        assertTrue(audit.record(new RecordAuditEventCommand(event())).accepted());
     }
 
     private static CompletableFuture<RoutePolicyPublicationResult> completedActivation() {

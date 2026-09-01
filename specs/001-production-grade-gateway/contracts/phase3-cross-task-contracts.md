@@ -1,8 +1,9 @@
 # Phase 3 Cross-Task Contracts
 
 **Status**: Normative design contract, 2026-08-31  
-**Scope**: T025/T028 contract reconciliation, startup recovery, and T029 source-event ingress.  
-**Implementation status**: Documentation only; this change does not implement T029 or production code.
+**Scope**: T025/T028 reconciliation, startup recovery, T029 source ingress, and T029/T080 audit boundary.
+**Implementation status**: T029 prerequisite domain/application audit contracts are implemented; the
+T029 coordinator and T080 Kafka adapter remain unimplemented.
 
 ## 1. Activation completion and commit receipt
 
@@ -83,3 +84,48 @@ invoke the publication use case.
 | Startup recovery use case | T025 application service | T029 lifecycle coordinator | T029 calls `port.in`; interfaces do not use `port.out` |
 | Raw source event | T026 Nacos source / T027 local source | T029 ingress coordinator | Bounded exact raw JSON; no validation or publication in source adapter |
 | Source-event V1 key | T029 application-facing ingress coordinator | `RoutePolicyPublicationUseCase` | Domain + sourceId + exact raw JSON; sequence excluded |
+
+## 5. T029 control-plane audit boundary
+
+T029 MUST call `AuditRecordingUseCase`; `interfaces.config` MUST NOT depend on
+`AuditEventPublisher`. The audit domain is discriminated by `AuditFact`:
+
+- `GatewayAuditEvent` remains the request fact and keeps mandatory traceId, requestId, routeId,
+  HTTP status, latency and request policy version validation.
+- `ControlPlaneAuditEvent` is the configuration lifecycle fact and has no request fields. It carries
+  only bounded operation/outcome, optional source diagnostics, real readable config version/checksum,
+  and a persisted revision when the inbound result proves one.
+
+The fixed control-plane mapping is:
+
+| Input/result | Audit event / decision | Additional observation |
+|---|---|---|
+| AVAILABLE -> ACTIVATED | CONFIG_CHANGED / CONFIG_ACTIVATED | source status + outcome metric/log |
+| AVAILABLE -> UNCHANGED | CONFIG_CHANGED / CONFIG_UNCHANGED | source status + outcome metric/log |
+| AVAILABLE -> REJECTED or CONFLICT | CONFIG_REJECTED / CONFIG_REJECTED | safe rejection category only |
+| AVAILABLE -> SOURCE_UNAVAILABLE or exception | DEPENDENCY_FAILURE / DEPENDENCY_FAILURE | dependency-failure metric/log |
+| AVAILABLE -> IN_PROGRESS | no terminal audit | in-progress metric/log only |
+| EMPTY | CONFIG_REJECTED / CONFIG_EMPTY | old snapshot retained |
+| REJECTED | CONFIG_REJECTED / CONFIG_REJECTED | old snapshot retained |
+| UNAVAILABLE | DEPENDENCY_FAILURE / DEPENDENCY_FAILURE | old snapshot retained |
+| recovery RECOVERED | CONFIG_CHANGED / CONFIG_RECOVERED | persisted revision only |
+| recovery INVALID | CONFIG_REJECTED / CONFIG_REJECTED | no fabricated config metadata |
+| recovery STORE_UNAVAILABLE or exception | DEPENDENCY_FAILURE / DEPENDENCY_FAILURE | dependency-failure metric/log |
+| recovery EMPTY or STALE | no audit | unchanged-state metric/log only |
+
+`sourceId` MAY be recorded as a bounded diagnostic field but MUST NOT be a metric tag. Metrics use
+only bounded source status, operation, outcome, and audit-recording status. Raw JSON, configuration
+content other than checksum, credentials, and addresses MUST NOT enter logs or audit facts.
+
+## 6. T029/T080 bounded provider boundary
+
+`AuditRecordingService` is the application provider of `AuditRecordingUseCase`. It performs exactly
+one non-blocking `AuditEventPublisher.tryPublish` admission attempt and owns no queue, retry, or Kafka
+wait. Before T080 exists, the composition root MUST inject its explicit unavailable mode, which
+returns `OUTLET_UNAVAILABLE` immediately. Once T080 exists, the composition root injects the Kafka
+publisher instead.
+
+T029 records low-cardinality metrics and safe structured logs for ACCEPTED, OUTLET_UNAVAILABLE,
+OUTLET_SATURATED, and OUTLET_FAILURE. It MUST NOT silently report success and MUST NOT recursively
+audit an audit-outlet failure. T080 owns the bounded buffer, send timeout, Kafka serialization and
+real-Kafka evidence; an ACCEPTED admission result does not claim broker persistence.

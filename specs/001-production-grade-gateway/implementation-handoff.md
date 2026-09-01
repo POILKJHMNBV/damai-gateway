@@ -31,6 +31,14 @@ specs/001-production-grade-gateway/
 - T027 的 classpath/local source 是运维配置的只读静态灾备 raw JSON 输入，使用与 T028 持久化 LKG 镜像不同的文件/目录和职责，不写回、不保存 runtime snapshot 或幂等状态。
 - T028 同时实现真实 `RuntimeSnapshotStore` adapter 和真实 `PolicyActivationIdempotencyStore` adapter，只实现端口持久化语义。Redis 是集群共享 revision、历史、最高水位、commit receipt 和激活幂等状态的权威原子存储；本地完整性校验文件仅是独立的 LKG 启动灾备镜像，不是第二线性化点。T028 不重新实现 T025 的校验、SemVer admission、发布/回滚或幂等编排。禁止 T028 根据幂等键、fingerprint、version、checksum、revision 等重新推导逻辑 `ActivationCommitReference`；允许对 application 已提供的不透明 reference 做确定性、脱敏、有界的 Redis field 编码，但 receipt 与完成记录必须保存并恢复原始逻辑 reference。
 - T029 只连接来源事件、`RoutePolicyPublicationUseCase`、`GatewayRuntimeSnapshotRecoveryUseCase` 与失败指标/结构化日志/审计；生命周期恢复只能调用 `application.port.in` 恢复用例，interfaces 不得依赖 `application.port.out`。无效更新或来源故障继续使用旧 snapshot，不重新实现 source、校验器或 persistence。T029 负责 source-event V1 key 实现及窄金样；T032 在 T029 之后提供最终跨任务集成证据。
+- T029 的控制面审计只调用 `AuditRecordingUseCase`。判别式 `AuditFact` 保持请求态
+  `GatewayAuditEvent` 强校验，并用独立 `ControlPlaneAuditEvent` 表达配置生命周期，禁止伪造
+  trace/request/route/HTTP/policy 字段。T080 缺席时 composition root 注入显式 unavailable 的
+  `AuditRecordingService`；安装 T080 后注入其非阻塞有界 `AuditEventPublisher.tryPublish`。
+  application 不缓存、不重试、不等待 Kafka；T029 对 unavailable/saturated/failure 写低基数指标
+  与安全日志，不静默成功、不递归审计。sourceId 仅诊断且不是 tag，raw JSON、地址、凭据和
+  checksum 之外的配置内容禁止进入日志/审计。Kafka 真实传输、buffer、timeout 和 real-infra
+  证据只属于 T080。
 - `RuntimeSnapshotStore.commitPublication`/`commitRollback` 是各自动作的唯一线性化点，必须返回持久化 revision 与最终 active document；PUBLISH/ROLLBACK 共用一条 revision 序列。`AtomicReference` 只接受 revision 更高的提交结果，不能按 SemVer 阻止显式回滚覆盖，也不能在提交前切换。持久化提交成功后，幂等 complete 失败不得 release；重试必须与持久化提交/活动状态对账恢复或命中同一幂等提交。`RuntimeSnapshotStore` 不得从 bundle 反序列化原始 JSON。
 - `RoutePolicyPublicationUseCase` 必须用判别状态区分 `IN_PROGRESS` 与 `COMPLETED`；处理中不携带 outcome、revision 或 `completedAt`，不得借用 `UNCHANGED`/`SOURCE_UNAVAILABLE` 或伪造完成时间。`ACTIVATED`、`ROLLED_BACK`、`UNCHANGED` 等成功终态必须携带持久化 revision；`StoredActivationResult` 保存同一 revision，并原样重放 outcome、version、checksum、revision、decisionCode 和 `completedAt`。
 - 每次成功或幂等快照提交都必须在同一持久化事务中写入有界 commit receipt：receipt 以不透明 `ActivationCommitReference` 精确查找，保存原 outcome、revision、最终 `StoredRoutePolicyDocument` 和持久化 `committedAt`。后续操作推进 active 后 receipt 仍是原提交事实；其 TTL 不短于 activation completed TTL，最大条目数为有限正数，不得驱逐仍被未过期完成记录引用的 receipt。`RevisionedActiveSnapshot` 也保存同源持久化 `committedAt`，应用层不得补造。
@@ -142,3 +150,16 @@ complete 失败不 release、receipt 原 reference 恢复、恢复矩阵及只�
 入站端口实现在 `application.service`，并保留 interfaces 不依赖 `port.out`。最终
 `mvn -B -ntp clean verify` 通过：119 tests，JaCoCo、Spotless、SpotBugs 全部通过。未修改
 Redis adapter、Nacos/local source、RouteDefinition、Spring/Maven/Java 基线，未实施 T028/T029。
+
+## 2026-08-31 T029 prerequisite audit contract closure
+
+本切片只闭合 T029 实施前的控制面审计契约，不实现 `interfaces.config` 协调器、source-event
+V1 key、Kafka adapter、RouteDefinition 或 T030–T032。新增判别式 `AuditFact`，保持请求态
+`GatewayAuditEvent` 的 trace/request/route/HTTP/policy 强校验，并以独立
+`ControlPlaneAuditEvent` 表达来源发布和启动恢复；控制面事实没有请求态字段或通用属性 map。
+
+`AuditRecordingService` 成为 `AuditRecordingUseCase` 的 application provider，只执行一次
+`AuditEventPublisher.tryPublish` 非阻塞有界接纳。T080 缺席时无参 unavailable provider 立即
+返回 `OUTLET_UNAVAILABLE`，不缓存、不重试、不等待 broker；出口饱和、不可用和异常均映射成
+稳定状态，供后续 T029 写低基数指标与安全日志。T080 仍独占 Kafka buffer、发送 timeout、真实
+传输和 real-infra Kafka 证据。T029/T080 仍未完成，tasks.md 的 T029 保持 `[ ]`。

@@ -18,6 +18,8 @@ public enum AuditEventType {
     CONFIG_CHANGED,
     /** 路由或策略配置被拒绝。 */
     CONFIG_REJECTED,
+    /** 配置来源、发布出口或恢复存储不可用。 */
+    DEPENDENCY_FAILURE,
     /** 渠道凭证完成轮换。 */
     CREDENTIAL_ROTATED,
     /** 渠道凭证被吊销。 */

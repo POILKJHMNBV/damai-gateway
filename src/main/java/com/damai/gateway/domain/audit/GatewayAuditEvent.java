@@ -37,7 +37,7 @@ public record GatewayAuditEvent(
         int status,
         long latencyMs,
         String policyVersion,
-        Map<String, String> safeAttributes) {
+        Map<String, String> safeAttributes) implements AuditFact {
 
     /** 审计事件允许跨进程发布的低基数分类属性键。 */
     private static final java.util.Set<String> SAFE_ATTRIBUTE_KEYS = java.util.Set.of(

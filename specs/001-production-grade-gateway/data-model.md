@@ -338,6 +338,12 @@ UTF-8 JSON；ROLLBACK 字段为模式、严格 SemVer version 与 lowercase chec
 
 ## 10. Audit model
 
+### AuditFact
+
+`AuditFact` 是判别式公共边界，只暴露 `eventId`、`occurredAt`、`eventType` 和
+`decisionCode`。允许实现仅为请求态 `GatewayAuditEvent` 与控制面 `ControlPlaneAuditEvent`；
+两者各自维持独立不变量，禁止通过把请求态字段改为 Optional 来兼容控制面。
+
 ### GatewayAuditEvent
 
 - `eventId`
@@ -356,6 +362,39 @@ UTF-8 JSON；ROLLBACK 字段为模式、严格 SemVer version 与 lowercase chec
 事件使用版本化 schema，Kafka key 默认 routeId 或 subject hash，不发布明文 Token/Body。
 `safeAttributes` 只接受按事件模型显式批准的键集合，不根据键名猜测敏感性；访问决定的
 审计属性采用独立 allowlist，未知键一律拒绝。
+
+### ControlPlaneAuditEvent
+
+| Field | Type | Rules |
+|---|---|---|
+| `eventId` | String | 1～128 个安全标识字符 |
+| `occurredAt` | Instant | 必填 |
+| `eventType` | AuditEventType | 仅 CONFIG_CHANGED / CONFIG_REJECTED / DEPENDENCY_FAILURE |
+| `decisionCode` | AuditDecisionCode | 必须由 outcome 唯一确定 |
+| `operation` | ControlPlaneAuditOperation | SOURCE_PUBLICATION / STARTUP_RECOVERY，低基数 |
+| `outcome` | ControlPlaneAuditOutcome | 有界枚举，不携带自由文本原因 |
+| `sourceId` | String? | 仅来源发布存在，1～256 安全字符；诊断字段，禁止作为指标 tag |
+| `sourceSequence` | Long? | 仅来源发布存在的正数进程内序号，不是 revision |
+| `configVersion`, `configChecksum` | String? | 同时存在或同时为空；只保存真实可读 SemVer 和原 checksum |
+| `revision` | Long? | ACTIVATED/UNCHANGED/RECOVERED 的真实持久化正 revision；其他为空 |
+
+本类型没有 traceId、requestId、routeId、HTTP status、latency、请求态 policyVersion 或通用
+attributes map。raw JSON、checksum 之外的原始配置、凭据和地址没有字段通道。固定分类映射：
+
+| Outcome | eventType | decisionCode |
+|---|---|---|
+| ACTIVATED | CONFIG_CHANGED | CONFIG_ACTIVATED |
+| UNCHANGED | CONFIG_CHANGED | CONFIG_UNCHANGED |
+| RECOVERED | CONFIG_CHANGED | CONFIG_RECOVERED |
+| SOURCE_EMPTY | CONFIG_REJECTED | CONFIG_EMPTY |
+| SOURCE_REJECTED / PUBLICATION_REJECTED / RECOVERY_REJECTED | CONFIG_REJECTED | CONFIG_REJECTED |
+| SOURCE_UNAVAILABLE / PUBLICATION_FAILED / RECOVERY_FAILED | DEPENDENCY_FAILURE | DEPENDENCY_FAILURE |
+
+`AuditRecordingService` 是 `AuditRecordingUseCase` 的 application provider。它只调用一次
+`AuditEventPublisher.tryPublish(AuditFact)` 并映射 ACCEPTED/SATURATED/UNAVAILABLE；缺失 T080
+publisher 时立即返回 OUTLET_UNAVAILABLE，adapter 异常或无效结果返回 OUTLET_FAILURE。服务
+不缓存、不重试、不等待 broker、不写日志或指标；T029 负责观测，T080 负责有界 buffer、发送
+timeout、Kafka 传输与真实组件证据。
 
 ## 11. Unified hard limits
 

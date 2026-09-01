@@ -140,6 +140,19 @@ class ArchitectureRulesTest {
     }
 
     @Test
+    void auditRecordingUseCaseImplementationsStayInApplicationServices() {
+        // interfaces 只调用入站用例；审计出站接纳与缺省不可用策略属于 application service。
+        ArchRule rule = classes()
+                .that().areAssignableTo(
+                        com.damai.gateway.application.port.in.audit.AuditRecordingUseCase.class)
+                .and().areNotInterfaces()
+                .should().resideInAPackage("..application.service..")
+                .allowEmptyShould(false);
+
+        rule.check(importer.importPackages(BASE_PACKAGE));
+    }
+
+    @Test
     void applicationServicesMayDependOnPortsAndDomainAndMayRemainEmpty() {
         // 路由校验是应用服务职责；仅放行其确定性 JSON/schema/JCS 库，不扩大到运行时框架。
         ArchRule rule = classes()

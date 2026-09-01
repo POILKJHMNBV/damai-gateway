@@ -1,21 +1,26 @@
 package com.damai.gateway.application.port.in.audit;
 
-import java.util.Objects;
-
 /**
  * 审计记录结果；表示应用是否接受发布请求，不把消息系统确认对象泄漏到上层。
  *
- * @param accepted 是否接受异步发布
- * @param decisionCode 稳定的记录决策码
+ * @param status 有界记录状态
  */
-public record AuditRecordingResult(boolean accepted, String decisionCode) {
+public record AuditRecordingResult(AuditRecordingStatus status) {
 
-    /** 创建审计结果并校验稳定决策码。 */
+    /** 创建审计结果并拒绝缺失状态。 */
     public AuditRecordingResult {
-        Objects.requireNonNull(decisionCode, "decisionCode must not be null");
-        if (decisionCode.isBlank()) {
-            throw new IllegalArgumentException("decisionCode must not be blank");
+        if (status == null) {
+            throw new IllegalArgumentException("status must not be null");
         }
-        decisionCode = decisionCode.trim();
+    }
+
+    /** @return 只有出口明确接纳时为 true */
+    public boolean accepted() {
+        return status == AuditRecordingStatus.ACCEPTED;
+    }
+
+    /** @return 与状态同名的稳定低基数决策码 */
+    public String decisionCode() {
+        return status.name();
     }
 }

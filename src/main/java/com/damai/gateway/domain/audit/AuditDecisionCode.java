@@ -18,6 +18,12 @@ public enum AuditDecisionCode {
     CIRCUIT_OPEN,
     /** 新配置版本已成功激活。 */
     CONFIG_ACTIVATED,
+    /** 候选命中同一已提交配置，活动快照未改变。 */
+    CONFIG_UNCHANGED,
+    /** 启动恢复安装了更高 revision 的持久化快照。 */
+    CONFIG_RECOVERED,
+    /** 配置来源为空，旧快照保持不变。 */
+    CONFIG_EMPTY,
     /** 新配置版本校验失败并被拒绝。 */
     CONFIG_REJECTED,
     /** 外部依赖不可用或调用失败。 */

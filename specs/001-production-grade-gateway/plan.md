@@ -170,6 +170,15 @@ Filter 顺序必须用常量和架构测试固定：
 - `T027` 的 `infrastructure.local` classpath/local source 只读取运维配置提供的静态 raw JSON。它使用与 T028 的持久化 LKG 镜像不同的文件/目录，不能写回该镜像，也不负责 runtime snapshot、历史或幂等状态恢复。
 - `T028` 同时提供真实 `RuntimeSnapshotStore` 与真实 `PolicyActivationIdempotencyStore` adapter，只实现端口持久化语义。Redis 是集群共享 revision、历史、最高水位、receipt 和激活幂等状态的权威原子存储；本地完整性校验文件仅是独立的 LKG 启动灾备镜像，不是第二线性化点。T028 不重新实现 T025 的校验、admission、编排、幂等流程或进程内快照切换。
 - `T029` 只连接 Nacos/local 来源事件、`RoutePolicyPublicationUseCase` 和失败指标/结构化日志/审计事件；失败或非法更新继续使用旧 snapshot。T029 不重新实现 source、校验器或 persistence。
+- T029 只能通过 `AuditRecordingUseCase` 记录审计；`interfaces.config` 不得依赖
+  `AuditEventPublisher`。application 的 `AuditRecordingService` 将判别式 `AuditFact` 一次性提交
+  到有界 `tryPublish` 出口。T080 缺席时使用立即返回 `OUTLET_UNAVAILABLE` 的 provider；服务
+  不缓存、不重试、不等待 Kafka。T029 根据结果写低基数 `auditRecordingStatus` 指标和安全日志，
+  不递归审计出口失败。
+- 控制面事实使用独立 `ControlPlaneAuditEvent`，不含 traceId/requestId/routeId/HTTP status/
+  latency/request policyVersion；允许字段仅为有界 operation/outcome、诊断 sourceId/sequence、
+  真实可读 configVersion/checksum 和持久化 revision。sourceId 不是指标 tag，raw JSON、地址、
+  凭据和 checksum 之外的配置内容不进入日志或审计。
 - T029 对 `AVAILABLE` source event 生成发布幂等键，固定 domain 为
   `damai.gateway.route-policy.source-event.v1`，帧字段严格为 `[domain, sourceId, exactRawJson]`。
   每个字段用精确 UTF-8 字节加 4-byte unsigned big-endian 长度前缀编码，整帧 SHA-256 输出小写
@@ -186,6 +195,8 @@ Filter 顺序必须用常量和架构测试固定：
 | Startup recovery inbound use case | T025 application service owns `GatewayRuntimeSnapshotRecoveryUseCase` and the existing snapshot holder | T029 lifecycle coordinator invokes `application.port.in` only | Load LKG, rerun full validation, replace the same snapshot only by persisted revision; no new revision/receipt/idempotency record | Application recovery contract before T029; T029 lifecycle wiring |
 | `RoutePolicySourceEvent` raw event | T026 Nacos source and T027 local source emit bounded `sourceId`, `sequence`, status and exact raw candidate | T029 config ingress/lifecycle coordinator | Source adapters do not validate, publish, or calculate activation keys; `sequence` is diagnostic only | T026/T027 providers; T029 consumer |
 | T029 source-event idempotency key V1 | T029 application-facing coordinator computes `SHA-256(frame(domain, sourceId, exactRawJson))` | `RoutePolicyPublicationUseCase` as the activation idempotency key input | Fixed domain, UTF-8 exact bytes, 4-byte unsigned big-endian length framing; stable across restart; sequence excluded | T029 definition and T032 vector tests |
+| Control-plane audit fact | domain `ControlPlaneAuditEvent` supplies a request-independent discriminant | T029 constructs it; `AuditRecordingUseCase` accepts it; T080 serializes it | No fabricated HTTP/request fields; fixed event/decision/outcome mapping; sourceId diagnostic only | T029 prerequisite contract; T029 observation mapping |
+| Bounded audit admission | application `AuditRecordingService` provides `AuditRecordingUseCase` | T029 interfaces consumer; T080 `AuditEventPublisher` provider when installed | Missing outlet fails immediately; one non-blocking bounded try, no retry/cache; explicit accepted/unavailable/saturated/failure | T029 application boundary; T080 Kafka transport |
 
 ### 6.1 Phase 2 contract closure
 

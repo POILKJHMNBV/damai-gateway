@@ -184,6 +184,18 @@
 - `T027` 的静态运维灾备输入必须使用独立的文件/目录，不得复用 `T028` 的持久化 LKG 文件/目录。后者是启动恢复镜像，不是 source input。
 - `T028` 的 Redis 持久化 adapter 对集群共享的 revision、历史、最高水位、receipt 和激活幂等状态提供权威原子语义；本地完整性校验 LKG 文件只用于启动灾备，不能形成第二个可见生效或线性化点。
 - `T029` 只连接来源事件、发布用例与失败指标/日志/审计；无效更新或来源故障继续使用当前有效 snapshot，并把失败作为可观测结果传播。
+- T029 的审计只能调用 `application.port.in.audit.AuditRecordingUseCase`，不得从
+  `interfaces.config` 依赖 `AuditEventPublisher`。审计公共边界采用判别式 `AuditFact`：
+  `GatewayAuditEvent` 继续强制请求态 trace/request/route/HTTP/policy 字段，独立的
+  `ControlPlaneAuditEvent` 只表达来源发布与启动恢复，禁止伪造任何请求态字段。
+- `AuditRecordingUseCase` 的 application provider 对审计出口只做一次非阻塞有界接纳尝试，
+  不缓存、不重试、不等待 Kafka。T080 未安装时必须可注入显式 unavailable provider，并立即
+  返回 `OUTLET_UNAVAILABLE`；出口饱和、不可用或异常分别返回稳定低基数状态，由 T029 写指标
+  和安全结构化日志。不得静默成功，也不得为审计出口失败递归产生审计事件。
+- `ControlPlaneAuditEvent` 只允许有界 operation/outcome、可选 sourceId/sequence、真实可读的
+  configVersion/checksum 和持久化 revision。sourceId 仅用于诊断，不得成为指标 tag；raw JSON、
+  checksum 之外的配置内容、凭据和地址不得进入指标、日志或审计。T080 负责 Kafka adapter、
+  有界 buffer、发送 timeout、失败指标和真实 Kafka 证据；T029 不负责 broker 传输。
 - T029 的可用来源事件必须先按 `contracts/phase3-cross-task-contracts.md` 计算稳定来源事件幂等键，再把原始候选与该键交给 `RoutePolicyPublicationUseCase`；source adapter 只提供 sourceId、sequence 和精确 raw JSON，不参与幂等键或提交回执生成。
 - 启动恢复由 T029 生命周期协调器调用 `GatewayRuntimeSnapshotRecoveryUseCase` 完成；恢复服务只消费 `RuntimeSnapshotStore.loadLastKnownGood()` 的持久化事实并更新既有 application snapshot，不把恢复伪装成发布、回滚或来源事件。
 
@@ -256,6 +268,13 @@
 ### Audit, observability, management
 
 - **FR-037** 必须发布认证失败、验签失败、重放、限流、熔断、配置变更等审计事件到 Kafka；发送失败不得无限阻塞请求。
+- 配置生命周期审计的固定映射为：成功激活、幂等未变、启动恢复分别使用
+  `CONFIG_CHANGED/CONFIG_ACTIVATED`、`CONFIG_CHANGED/CONFIG_UNCHANGED`、
+  `CONFIG_CHANGED/CONFIG_RECOVERED`；来源空使用 `CONFIG_REJECTED/CONFIG_EMPTY`；来源拒绝、
+  发布拒绝和恢复校验拒绝使用 `CONFIG_REJECTED/CONFIG_REJECTED`；来源不可用、发布异常/
+  `SOURCE_UNAVAILABLE` 和恢复存储失败使用 `DEPENDENCY_FAILURE/DEPENDENCY_FAILURE`。
+  `IN_PROGRESS` 只产生低基数进行中指标/安全日志，不伪造终态审计；恢复 `EMPTY`/`STALE` 只产生
+  无变化观测，恢复 `INVALID` 产生拒绝审计，`STORE_UNAVAILABLE`/异常产生依赖失败审计。
 - **FR-038** 必须提供 Micrometer 指标、Prometheus、Micrometer Tracing/OpenTelemetry 和结构化访问日志。
 - **FR-039** 必须提供 liveness、readiness、startup 与受保护的管理端点。
 - **FR-040** 必须提供内部路由/策略查看、校验、刷新和状态 API，不直接在网关中实现多人审批 UI。
@@ -298,7 +317,9 @@
 - `TrafficIdentity` / `TrafficPolicy` / `TrafficDecision`
 - `ResiliencePolicy`
 - `CanaryPolicy` / `ReleaseTarget`
+- `AuditFact`
 - `GatewayAuditEvent`
+- `ControlPlaneAuditEvent`
 - `GatewayProblemDetail`
 
 ## 6. Success Criteria

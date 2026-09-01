@@ -1,13 +1,13 @@
 package com.damai.gateway.application.port.in.audit;
 
-import com.damai.gateway.domain.audit.GatewayAuditEvent;
+import com.damai.gateway.domain.audit.AuditFact;
 
 /**
  * 审计记录命令；只接受已经脱敏的领域事件，不在应用契约中传递原始请求数据。
  *
- * @param event 待异步发布的审计事件
+ * @param event 待非阻塞提交的请求态或控制面审计事实
  */
-public record RecordAuditEventCommand(GatewayAuditEvent event) {
+public record RecordAuditEventCommand(AuditFact event) {
 
     /** 拒绝空审计事件，保证发布用例不会产生空消息。 */
     public RecordAuditEventCommand {
