@@ -33,6 +33,7 @@ import com.damai.gateway.domain.access.AuthenticationMode;
 import com.damai.gateway.domain.access.SecurityPolicy;
 import com.damai.gateway.domain.audit.AuditDecisionCode;
 import com.damai.gateway.domain.audit.AuditEventType;
+import com.damai.gateway.domain.audit.ControlPlaneAuditSourceReference;
 import com.damai.gateway.domain.audit.ControlPlaneAuditEvent;
 import com.damai.gateway.domain.audit.ControlPlaneAuditOperation;
 import com.damai.gateway.domain.audit.ControlPlaneAuditOutcome;
@@ -272,7 +273,7 @@ class ApplicationContractsTest {
                 AuditDecisionCode.CONFIG_EMPTY,
                 ControlPlaneAuditOperation.SOURCE_PUBLICATION,
                 ControlPlaneAuditOutcome.SOURCE_EMPTY,
-                "local-static-disaster-recovery",
+                ControlPlaneAuditSourceReference.fromSourceId("local-static-disaster-recovery"),
                 1L,
                 null,
                 null,
