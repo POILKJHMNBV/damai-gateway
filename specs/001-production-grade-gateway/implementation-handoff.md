@@ -180,3 +180,53 @@ V1 key、Kafka adapter、RouteDefinition 或 T030–T032。新增判别式 `Audi
 返回 `OUTLET_UNAVAILABLE`，不缓存、不重试、不等待 broker；出口饱和、不可用和异常均映射成
 稳定状态，供后续 T029 写低基数指标与安全日志。T080 仍独占 Kafka buffer、发送 timeout、真实
 传输和 real-infra Kafka 证据。T029/T080 仍未完成，tasks.md 的 T029 保持 `[ ]`。
+
+## 2026-09-01 T029 candidate implementation provisional evidence
+
+本切片仅实现 T029 候选，不实施 T030–T032，不修改 T029 checkbox。新增
+`interfaces.config.SourceEventIdempotencyKeyFactory`，按固定 domain、sourceId、精确 raw JSON
+逐字段写入 4-byte unsigned big-endian UTF-8 长度帧，并计算小写 SHA-256；sequence 不进入帧，
+无候选事件返回 empty。新增 `RoutePolicySourceEventCoordinator`，AVAILABLE 只调用
+`RoutePolicyPublicationUseCase.publish`，启动恢复只调用
+`GatewayRuntimeSnapshotRecoveryUseCase`；所有同步、null-stage 和异步异常均由 `handle` 消费并
+映射为固定低基数观测。EMPTY/REJECTED/UNAVAILABLE、发布终态和恢复矩阵按控制面契约调用
+`AuditRecordingUseCase`，审计出口失败只写固定状态指标/安全日志，不递归审计或操作 snapshot。
+
+`RoutePolicyControlPlaneConfiguration` 在真实 runtime store 开启时组装 T025/T028 production
+beans 与 T029 coordinator；T080 缺席时始终提供显式 unavailable 的 `AuditRecordingService`。
+production wiring 测试使用真实 Redis adapter 类型和 Boot auto-configuration，仅构造 bean 图，
+不连接外部组件，也不注入测试 fake。
+
+### Provisional evidence mapping
+
+| Requirement / invariant | Failure sequence | Production linearization point | Concrete test method | Executed report |
+|---|---|---|---|---|
+| source-event V1 精确帧与固定金样 | domain/source/raw 按序编码并计算摘要 | 完整帧 SHA-256 digest | `SourceEventIdempotencyKeyFactoryTest.matchesSourceEventV1GoldenVector` | `target/surefire-reports/TEST-com.damai.gateway.interfaces.config.SourceEventIdempotencyKeyFactoryTest.xml` |
+| 跨实例稳定且排除 sequence | 相同 source/raw、不同实例/sequence | 确定性 digest | `remainsStableAcrossInstancesAndExcludesSequence` | 同上 |
+| sourceId/raw UTF-8 字节敏感 | 改变来源、raw 空白或 Unicode 字节 | 确定性 digest | `changesForSourceIdRawWhitespaceOrAnyRawUtf8Byte` | 同上 |
+| 无候选不生成 key/不发布 | EMPTY/REJECTED/UNAVAILABLE | 不存在发布线性化点；断言零调用 | `doesNotCreateAKeyForEventsWithoutCandidate`、`eventsWithoutCandidateNeverPublishAndMapToTheirFixedAuditOutcomes` | source key/coordinator Surefire reports |
+| AVAILABLE 精确委托 | candidate 对象与生成 key 交给 publish | T028 `commitPublication`（T029 不另设） | `availablePassesTheExactCandidateAndGeneratedKeyToPublication` | `target/surefire-reports/TEST-com.damai.gateway.interfaces.config.RoutePolicySourceEventCoordinatorTest.xml` |
+| 发布执行态/终态/异常观测 | IN_PROGRESS、ACTIVATED、UNCHANGED、REJECTED、CONFLICT、SOURCE_UNAVAILABLE、同步/null/异步失败 | 发布结果完成观察；生效仍属于 T028 commit | `publicationInProgressSuccessRejectionConflictAndDependencyFailureAreObserved`、`synchronousNullStageAndAsynchronousPublicationFailuresAreBoundedlyObserved` | coordinator Surefire report |
+| 启动恢复仅委托入站用例 | Spring ready 后恢复；五状态及三类异常 | T025 更高 revision snapshot CAS | `springApplicationReadyEventTriggersRecoveryWithoutARecoveryPublication`、`startupRecoveryOnlyDelegatesAndObservesTheCompleteStatusMatrix`、`recoverySynchronousNullStageAndAsynchronousFailuresAreBoundedlyObserved` | coordinator Surefire report |
+| 审计失败不覆盖结果且显式观测 | unavailable/saturated/failure/throw | 单次 `AuditRecordingUseCase.record` 接纳结果 | `auditUnavailableSaturatedFailureAndExceptionNeverHideTheSourceResult` | coordinator Surefire report |
+| raw/log/metric/audit 安全与低基数 | 敏感 raw 候选贯穿成功路径 | 指标 increment 与审计 admission | `logsMetricsAndAuditNeverContainRawJsonOrHighCardinalityTags` | coordinator Surefire report |
+| interfaces.config 不依赖 port.out | 静态依赖扫描 | 架构门禁 | `ArchitectureRulesTest.interfacesDoNotDependOnOutboundPorts` | `target/surefire-reports/TEST-com.damai.gateway.architecture.ArchitectureRulesTest.xml` |
+| production 依赖可构造 | 真实 adapter/应用服务/协调器 bean 图刷新 | Spring bean graph refresh | `RoutePolicyControlPlaneConfigurationTest.constructsTheProductionControlPlaneGraphWithoutTestFakesOrExternalCalls` | `target/surefire-reports/TEST-com.damai.gateway.bootstrap.config.RoutePolicyControlPlaneConfigurationTest.xml` |
+
+### Dynamic acceptance evidence status table
+
+| Acceptance evidence | Status | Evidence / reason |
+|---|---|---|
+| Authorized task IDs and dependency order | PASS | 仅 T029；T025/T028 前置完成，T032 后置，未实施 T030–T032 |
+| Complete requirement-to-blocker review chain | PASS | 当前会话在生产修改前输出完整 DoR，结论 READY |
+| Ports represent all required states and recovery outcomes | PASS | publication、recovery、audit 判别状态覆盖完整矩阵，无契约修改 |
+| Complete failure-sequence and cross-task tests | PASS | T029 窄失败序列已执行；T032 跨任务最终证据明确后置且不属于本切片 |
+| Requirement-to-executed-report evidence mapping | PASS | 见上表具体方法与 Surefire XML |
+| `mvn -B -ntp clean verify` and executed reports | PASS | 2026-09-01 11:50 +08:00：148 tests，0 failure/error/skipped；JaCoCo、Spotless、SpotBugs 通过 |
+| Required per-component real-infrastructure evidence | N/A | T029 不验证 Nacos/Redis/Kafka 真实协议、原子性或持久化语义 |
+| Cross-artifact consistency | PASS | 实现保持 T029 ownership、T080/T032 后置边界和固定 baseline |
+| Independent acceptance review without CRITICAL/HIGH findings | PENDING | 当前会话四门禁自查未发现 CRITICAL/HIGH；按用户要求留给独立验收会话 |
+| Authorized-scope-only change review | PASS | 仅 T029 production/tests/provisional evidence；未改 T029 checkbox，未改相邻任务 |
+
+报告路径：`target/surefire-reports/`、`target/site/jacoco/index.html`、
+`target/spotbugsXml.xml`。由于正式独立验收仍为 PENDING，T029 必须保持 `[ ]`。
