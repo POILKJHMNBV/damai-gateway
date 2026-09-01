@@ -31,9 +31,11 @@ Run `clean verify` after every coherent task slice. Never report completion when
 
 ## Spec Kit checklist compatibility
 
+- Before modifying any Spec Kit-managed document, read the relevant `SKILL.md` completely.
 - `specs/*/checklists/` may contain only pre-implementation requirement-quality gates.
 - Do not place `ACC###` items, per-slice acceptance records or execution-time templates in `checklists/`.
 - Dynamic acceptance evidence must use the status table in `implementation-handoff.md`; do not copy dynamic checkboxes from `requirements.md`.
+- Governance items added to `requirements.md` must remain `[x]`; never create an execution-time unchecked item that can block `speckit-implement`.
 - After changing governance documents, run the checklist compatibility check with `mvn -B -ntp -Dtest=SpecKitChecklistGovernanceContractTest test`, followed by the repository's required verification command.
 
 ## Scope discipline
@@ -44,7 +46,7 @@ Run `clean verify` after every coherent task slice. Never report completion when
 - Do not commit, push, rewrite Git history or change remote configuration unless explicitly asked.
 - Preserve existing specs and update task evidence when behavior changes.
 
-## Four delivery gates
+## Delivery gates and contract execution modes
 
 Apply these gates to every implementation or defect-fix slice. A passing build is necessary but is not acceptance evidence by itself.
 
@@ -60,6 +62,45 @@ Before editing production code, record the complete review chain:
 - Select the narrowest test level that can prove each complete sequence, including required real-component evidence.
 - Verify that existing contracts and ports can represent every required state, transition and recovery outcome.
 - If a contract is missing, contradictory or unimplementable, stop before production edits and report the blocker. Do not silently alter an adjacent task or contract.
+
+### Gate 1A: Contract Composability
+
+Immediately after Definition of Ready, prove every affected provider → consumer boundary is composable:
+
+- The provider's legal output set is a subset of the consumer's accepted input set; or a total, safe and deterministic transformation exists.
+- Record a field matrix for every affected edge:
+  `Field → provider validation/normalization → consumer acceptance → transformation → information loss → failure owner → boundary vectors → test`.
+- Information loss must be explicit and must not discard facts needed for recovery, security, audit or externally observable correctness.
+
+Classify each boundary failure as exactly one of:
+
+- `INPUT_VALIDATION_FAILURE`
+- `FACT/INTERNAL_MAPPING_FAILURE`
+- `APPLICATION_PORT_FAILURE`
+- `OUTBOUND_ADMISSION_FAILURE`
+- `EXTERNAL_DELIVERY_FAILURE`
+
+Fact construction, protocol mapping and internal-model incompatibility failures must not be classified as outbound admission or external delivery failures.
+These labels are a governance evidence classification and do not rename production decision or metric codes. Map each runtime code to exactly one category at the recorded boundary and linearization point.
+
+### High-risk contract triggers
+
+Any one of the following requires cross-task contract closure before candidate implementation:
+
+- adding or changing an application port;
+- adding a provider → consumer connection;
+- adding a consumer regex, enum, length or format constraint;
+- identifier, checksum, canonicalization, serialization or fingerprint transformation;
+- persistence, restart, TTL, fencing or linearization behavior;
+- security, audit, identity or cryptography behavior.
+
+### Execution modes
+
+- An ordinary task with no cross-task contract change follows:
+  `candidate implementation → fresh-session independent acceptance`.
+- A task that hits any high-risk contract trigger follows:
+  `contract closure → fresh-session independent contract acceptance → candidate implementation → fresh-session independent implementation acceptance`.
+- Independent acceptance must reconstruct evidence from source requirements without implementation-session assumptions or reliance on existing `[x]` marks.
 
 ### Gate 2: Failure-Sequence-First Tests
 

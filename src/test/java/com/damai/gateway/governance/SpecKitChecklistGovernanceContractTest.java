@@ -15,6 +15,9 @@ import org.junit.jupiter.api.Test;
 
 class SpecKitChecklistGovernanceContractTest {
 
+    private static final Path CONSTITUTION =
+            Path.of(".specify", "memory", "constitution.md");
+    private static final Path AGENTS = Path.of("AGENTS.md");
     private static final Path FEATURE_ROOT =
             Path.of("specs", "001-production-grade-gateway");
     private static final Path CHECKLISTS = FEATURE_ROOT.resolve("checklists");
@@ -43,6 +46,12 @@ class SpecKitChecklistGovernanceContractTest {
             assertFalse(
                     ACC_TEMPLATE.matcher(content).find(),
                     () -> checklist + " must not contain an ACC### execution template");
+            assertFalse(
+                    UNCHECKED_ITEM.matcher(content).find(),
+                    () -> checklist + " must not contain execution-time unchecked items");
+            assertFalse(
+                    content.contains("| Acceptance evidence | Status | Evidence / reason |"),
+                    () -> checklist + " must not contain the dynamic acceptance status table");
         }
     }
 
@@ -54,9 +63,9 @@ class SpecKitChecklistGovernanceContractTest {
                 requirements.contains("Per-slice acceptance record"),
                 "requirements.md must not contain an execution-time acceptance template");
         assertEquals(
-                43,
+                54,
                 CHECKED_ITEM.matcher(requirements).results().count(),
-                "requirements.md must retain exactly 43 checked quality gates");
+                "requirements.md must retain exactly 54 checked quality gates");
         assertFalse(
                 UNCHECKED_ITEM.matcher(requirements).find(),
                 "requirements.md must not contain unchecked items");
@@ -95,5 +104,100 @@ class SpecKitChecklistGovernanceContractTest {
         assertFalse(
                 COPY_REQUIREMENTS_DYNAMIC_CHECKBOX.matcher(handoff).find(),
                 "the handoff must not require copying dynamic checkboxes from requirements.md");
+    }
+
+    @Test
+    void governanceDocumentsAgreeOnContractComposabilityAndFailureOwnership()
+            throws IOException {
+        List<String> documents = readGovernanceDocuments();
+
+        assertRulePresentInAll(
+                documents,
+                "contract composability field matrix",
+                "provider validation/normalization",
+                "consumer acceptance",
+                "transformation",
+                "information loss",
+                "failure owner",
+                "boundary vectors",
+                "test");
+        assertRulePresentInAll(
+                documents,
+                "failure ownership taxonomy",
+                "INPUT_VALIDATION_FAILURE",
+                "FACT/INTERNAL_MAPPING_FAILURE",
+                "APPLICATION_PORT_FAILURE",
+                "OUTBOUND_ADMISSION_FAILURE",
+                "EXTERNAL_DELIVERY_FAILURE");
+        assertRulePresentInAll(
+                documents,
+                "governance-to-runtime failure mapping",
+                "governance evidence classification",
+                "runtime");
+    }
+
+    @Test
+    void governanceDocumentsAgreeOnRiskTriggeredExecutionModes() throws IOException {
+        List<String> documents = readGovernanceDocuments();
+
+        assertRulePresentInAll(
+                documents,
+                "ordinary two-stage execution mode",
+                "candidate implementation",
+                "fresh-session independent acceptance");
+        assertRulePresentInAll(
+                documents,
+                "high-risk four-stage execution mode",
+                "contract closure",
+                "fresh-session independent contract acceptance",
+                "candidate implementation",
+                "fresh-session independent implementation acceptance");
+        assertRulePresentInAll(
+                documents,
+                "high-risk contract triggers",
+                "application port",
+                "provider",
+                "consumer",
+                "regex",
+                "checksum",
+                "TTL",
+                "fencing",
+                "linearization",
+                "security",
+                "audit",
+                "identity");
+    }
+
+    @Test
+    void governanceDocumentsAgreeOnSpecKitArtifactConsumption() throws IOException {
+        List<String> documents = readGovernanceDocuments();
+
+        assertRulePresentInAll(documents, "skill consumption", "SKILL.md");
+        assertRulePresentInAll(
+                documents,
+                "checklist ownership",
+                "checklists/",
+                "pre-implementation",
+                "implementation-handoff.md");
+    }
+
+    private static List<String> readGovernanceDocuments() throws IOException {
+        return List.of(
+                Files.readString(CONSTITUTION),
+                Files.readString(AGENTS),
+                Files.readString(REQUIREMENTS),
+                Files.readString(HANDOFF));
+    }
+
+    private static void assertRulePresentInAll(
+            List<String> documents, String rule, String... requiredFragments) {
+        for (String document : documents) {
+            String normalizedDocument = document.replaceAll("\\s+", " ");
+            for (String fragment : requiredFragments) {
+                assertTrue(
+                        normalizedDocument.contains(fragment.replaceAll("\\s+", " ")),
+                        () -> rule + " must contain fragment: " + fragment);
+            }
+        }
     }
 }

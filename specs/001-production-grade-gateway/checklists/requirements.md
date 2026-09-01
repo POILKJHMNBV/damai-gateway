@@ -70,6 +70,17 @@
 - [x] CHK041 Independent Acceptance Review ignores existing task checkmarks and reconstructs the review chain from source requirements.
 - [x] CHK042 CRITICAL or HIGH findings block completion; in-scope implementation defects are corrected, while contract or scope gaps stop for authorization.
 - [x] CHK043 A task may be marked complete only after implementation, failure-sequence tests, ordinary build, required real-infrastructure evidence, artifact consistency and blocker clearance all pass.
+- [x] CHK044 Relevant `SKILL.md` consumption is required before modifying any Spec Kit-managed document.
+- [x] CHK045 `checklists/` is restricted to pre-implementation requirement-quality gates; it contains no per-slice acceptance record or execution-time template.
+- [x] CHK046 Dynamic acceptance evidence is owned only by `implementation-handoff.md`, and new requirements checklist governance items remain checked rather than blocking `speckit-implement` at execution time.
+- [x] CHK047 Contract Composability proves each provider's legal output set is a subset of the consumer's accepted input set, or identifies a total, safe and deterministic transformation.
+- [x] CHK048 Every affected provider→consumer edge records `Field → provider validation/normalization → consumer acceptance → transformation → information loss → failure owner → boundary vectors → test`.
+- [x] CHK049 Boundary failures use exactly `INPUT_VALIDATION_FAILURE`, `FACT/INTERNAL_MAPPING_FAILURE`, `APPLICATION_PORT_FAILURE`, `OUTBOUND_ADMISSION_FAILURE` or `EXTERNAL_DELIVERY_FAILURE`; fact construction, protocol mapping and internal-model incompatibility are not outlet failures.
+- [x] CHK050 High-risk contract triggers cover application ports, provider→consumer connections, consumer regex/enum/length/format constraints, identifier/checksum/canonicalization/serialization/fingerprint transformations, persistence/restart/TTL/fencing/linearization, and security/audit/identity/cryptography.
+- [x] CHK051 Ordinary tasks without cross-task contract change use `candidate implementation → fresh-session independent acceptance`.
+- [x] CHK052 High-risk tasks use `contract closure → fresh-session independent contract acceptance → candidate implementation → fresh-session independent implementation acceptance`.
+- [x] CHK053 Independent acceptance reconstructs evidence from source requirements without implementation-session assumptions or reliance on existing `[x]` marks.
+- [x] CHK054 The five failure-owner labels are a governance evidence classification rather than production code renames; every runtime decision/metric code maps to exactly one category at its recorded boundary and linearization point.
 
 ## Notes
 

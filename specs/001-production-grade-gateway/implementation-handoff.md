@@ -9,17 +9,28 @@ specs/001-production-grade-gateway/
 
 在修改代码前：
 1. 先阅读仓库中所有适用的 AGENTS.md，再严格按其中顺序读取 BASELINE-OVERRIDE.md、spec.md、clarify.md、plan.md、data-model.md、tasks.md、implementation-handoff.md；随后按任务需要读取 research.md、analyze.md、contracts/* 和 checklists/requirements.md。
+   修改任何 Spec Kit 管理文档前，必须完整读取相关 `SKILL.md`。`checklists/` 只能保存预实施（pre-implementation）需求质量检查项；动态验收证据只能写入本文件的状态表；requirements checklist 新增治理项必须保持 `[x]`，不得制造阻塞 `speckit-implement` 的执行期未勾选项。
 2. 检查现有 pom.xml、groupId、包结构、Git 状态和 .specify/.agents/skills。
 3. T001–T021 已完成并有测试证据；除非用户明确重新打开指定任务，不得重复实现。
 4. Java 17、Spring Boot 3.3.0、Spring Cloud 2023.0.2、Spring Cloud Alibaba 2023.0.1.0 与 Maven 3.x 基线固定，不得重新选择或升级。
 5. 未经测试不得声称完成。
 6. Phase 3 当前治理状态：T017、T018、T022–T029 保持完成；T025 已完成 CL-079 application 生产者和 CL-080 恢复用例；T028 已由提交 `601123e` 完成真实 Redis/LKG 持久化收口及 real-infra Redis 证据；T029 已于 2026-09-01 通过独立验收。T030–T032 为未完成，不得重新实现 T025/T028/T029，且不得把提交 `0961779` 的文档契约单独当作 T029 生产实现证据。
 
-开始任何生产修改前，必须先通过四道门禁并把结论写入当前切片证据：
+开始任何生产修改前，必须先选择下述执行模式、通过对应门禁并把结论写入当前切片证据：
 1. Definition of Ready：按 `requirement → provider → consumer → port/type → persistence point → linearization point → failure sequence → test level → task ID → blocker` 完成全链路盘点；确认用户授权 task ID、依赖顺序、失败序列和测试层级，并验证端口能表达要求。端口不可实现、契约缺失或矛盾时，在生产修改前停止并报告。
-2. Failure-Sequence-First Tests：从完整失败序列设计测试，覆盖适用的 crash/retry/concurrency/expiry/cancellation/restart 窗口；跨任务不变量必须有贯穿真实 provider/consumer 边界的端到端失败序列测试，分离的单元测试不能替代。
-3. Evidence Mapping：逐项记录 `requirement/invariant → failure sequence → production linearization point → concrete test method → executed report`，并记录实际执行命令和结果。`clean verify` 只证明其已执行测试通过，不证明验收覆盖完整。
-4. Independent Acceptance Review：实现后从源需求重新审阅，忽略 tasks.md 既有 `[x]`，重新走完整链路并按 CRITICAL/HIGH/MEDIUM/LOW 分级；存在 CRITICAL/HIGH 时不得完成。
+2. Contract Composability：Definition of Ready 后立即对每条 provider→consumer 边界证明 provider 合法输出集合是 consumer 可接受输入集合的子集，或存在总定义、安全、确定性的转换。逐边记录字段矩阵：`Field → provider validation/normalization → consumer acceptance → transformation → information loss → failure owner → boundary vectors → test`；信息损失不得删除恢复、安全、审计或外部正确性所需事实。
+3. Failure-Sequence-First Tests：从完整失败序列设计测试，覆盖适用的 crash/retry/concurrency/expiry/cancellation/restart 窗口；跨任务不变量必须有贯穿真实 provider/consumer 边界的端到端失败序列测试，分离的单元测试不能替代。
+4. Evidence Mapping：逐项记录 `requirement/invariant → failure sequence → production linearization point → concrete test method → executed report`，并记录实际执行命令和结果。`clean verify` 只证明其已执行测试通过，不证明验收覆盖完整。
+5. Independent Acceptance Review：实现后从源需求重新审阅，忽略 tasks.md 既有 `[x]`，重新走完整链路并按 CRITICAL/HIGH/MEDIUM/LOW 分级；存在 CRITICAL/HIGH 时不得完成。
+
+失败归属必须且只能使用以下类别：`INPUT_VALIDATION_FAILURE`、`FACT/INTERNAL_MAPPING_FAILURE`、`APPLICATION_PORT_FAILURE`、`OUTBOUND_ADMISSION_FAILURE`、`EXTERNAL_DELIVERY_FAILURE`。事实构造、协议映射或内部模型不兼容不得归类为出口接纳或外部投递失败。这五类是治理证据分类（governance evidence classification），不重命名生产 decision/metric code；每个运行时代码必须在记录的边界和线性化点映射到且只映射到一个类别。
+
+高风险契约触发器包括：新增/修改 application port；新增 provider→consumer 连接；consumer 新增 regex、enum、长度或格式约束；identifier/checksum/canonicalization/serialization/fingerprint 转换；persistence/restart/TTL/fencing/linearization；security/audit/identity/crypto。命中任一项时必须先完成跨任务契约闭合。
+
+执行模式固定为：
+- 普通、无跨任务契约变更任务：`candidate implementation → fresh-session independent acceptance`。
+- 命中高风险契约触发器任务：`contract closure → fresh-session independent contract acceptance → candidate implementation → fresh-session independent implementation acceptance`。
+- 所有独立验收都必须从源需求重建证据，不得依赖实现会话假设或既有 `[x]`。
 
 在用户明确授权的 task ID 内发现实现缺陷时，自行修正并重跑受影响门禁；如果发现契约缺口、契约矛盾、端口不可实现、相邻任务变更、基线变更或范围扩张，立即停止并报告，不得静默修改。只有生产实现、完整失败序列测试、普通构建、所需 real-infra 证据、跨工件一致性以及独立验收全部通过且无 CRITICAL/HIGH blocker 时，才能把任务改为 `[x]`；原有 `[x]` 本身不是验收证据。
 
