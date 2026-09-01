@@ -13,7 +13,7 @@ specs/001-production-grade-gateway/
 3. T001–T021 已完成并有测试证据；除非用户明确重新打开指定任务，不得重复实现。
 4. Java 17、Spring Boot 3.3.0、Spring Cloud 2023.0.2、Spring Cloud Alibaba 2023.0.1.0 与 Maven 3.x 基线固定，不得重新选择或升级。
 5. 未经测试不得声称完成。
-6. Phase 3 当前治理状态：T017、T018、T022–T028 保持完成；T025 已完成 CL-079 application 生产者和 CL-080 恢复用例；T028 已由提交 `601123e` 完成真实 Redis/LKG 持久化收口及 real-infra Redis 证据。T029–T032 为未完成，不得重新实现 T025/T028，且不得把提交 `0961779` 的文档契约单独当作 T029 生产实现证据。
+6. Phase 3 当前治理状态：T017、T018、T022–T029 保持完成；T025 已完成 CL-079 application 生产者和 CL-080 恢复用例；T028 已由提交 `601123e` 完成真实 Redis/LKG 持久化收口及 real-infra Redis 证据；T029 已于 2026-09-01 通过独立验收。T030–T032 为未完成，不得重新实现 T025/T028/T029，且不得把提交 `0961779` 的文档契约单独当作 T029 生产实现证据。
 
 开始任何生产修改前，必须先通过四道门禁并把结论写入当前切片证据：
 1. Definition of Ready：按 `requirement → provider → consumer → port/type → persistence point → linearization point → failure sequence → test level → task ID → blocker` 完成全链路盘点；确认用户授权 task ID、依赖顺序、失败序列和测试层级，并验证端口能表达要求。端口不可实现、契约缺失或矛盾时，在生产修改前停止并报告。
@@ -83,8 +83,8 @@ specs/001-production-grade-gateway/
 
 ## Phase 3 recommended slices
 
-后续会话一次只授权一个切片。T025、T028 已完成；当前 Phase 3 剩余治理顺序是
-T029（恢复用例委托与 source-event V1 key 窄金样）、T030、T031、T032（最终跨任务集成证据）。每片完成并通过
+后续会话一次只授权一个切片。T025、T028、T029 已完成；当前 Phase 3 剩余治理顺序是
+T030、T031、T032（最终跨任务集成证据）。每片完成并通过
 `mvn -B -ntp clean verify` 后停止，不自动进入下一片。
 
 ## Historical route-policy validation and contract record
@@ -238,3 +238,45 @@ production wiring 测试使用真实 Redis adapter 类型和 Boot auto-configura
 
 报告路径：`target/surefire-reports/`、`target/site/jacoco/index.html`、
 `target/spotbugsXml.xml`。由于正式独立验收仍为 PENDING，T029 必须保持 `[ ]`。
+
+## 2026-09-01 T029 final independent acceptance evidence
+
+本次忽略既有复选框和前一实现者结论，从 constitution、全部 SDD/contracts/checklist/handoff
+重新建立 T029 的完整评审链。验收仅授权 T029，未实施 T030、T031、T032，未 commit、未 push。
+
+独立审查发现并修复 1 个 HIGH 实现缺陷：若 `RoutePolicyPublicationUseCase.publish` 违反语义返回
+`ROLLED_BACK`，协调器原先虽将其分类为 `PUBLICATION_FAILED`，仍把回滚的 version/checksum/revision
+传入控制面发布失败事实，导致领域不变量拒绝该事实并误记为 `FACT_MAPPING_FAILURE`。修复后该契约
+违例只形成不携带伪造发布元数据的依赖失败审计；当前 snapshot 和持久化事实仍由 application/T028
+拥有。`publicationInProgressSuccessRejectionConflictAndDependencyFailureAreObserved` 已覆盖该序列。
+
+### Final independent acceptance matrix
+
+| Requirement / invariant | Provider → consumer / port | Persistence / linearization point | Failure sequence | Test method / executed report | Result |
+|---|---|---|---|---|---|
+| source-event V1 逐字节帧、sequence 排除 | T026/T027 `RoutePolicySourceEvent` → T029 factory → publication `port.in` | T029 完整帧 SHA-256；发布生效仍为 T028 commit | 同 source/raw 跨实例和不同 sequence；source/raw/空白/Unicode 字节变化 | `matchesSourceEventV1GoldenVector`、`remainsStableAcrossInstancesAndExcludesSequence`、`changesForSourceIdRawWhitespaceOrAnyRawUtf8Byte`；source-key Surefire XML | PASS |
+| 无候选完全绕过发布 | T026/T027 状态事件 → coordinator | 无发布线性化点；零调用 | EMPTY/REJECTED/UNAVAILABLE | `doesNotCreateAKeyForEventsWithoutCandidate`、`eventsWithoutCandidateNeverPublishAndMapToTheirFixedAuditOutcomes`；source-key/coordinator XML | PASS |
+| 异步异常被观察且不阻塞 | publication/recovery `port.in` → coordinator | CompletionStage 完成观察；不等待 | 同步异常、null stage、已失败 future、延迟失败 future | `synchronousNullStageAndAsynchronousPublicationFailuresAreBoundedlyObserved`、`delayedPublicationFailureDoesNotBlockAndIsObservedAfterCompletion`、`recoverySynchronousNullStageAndAsynchronousFailuresAreBoundedlyObserved`、`delayedRecoveryFailureDoesNotBlockAndIsObservedAfterCompletion`；coordinator XML | PASS |
+| 恢复只调用 application.port.in | T025 recovery provider → T029 lifecycle consumer | T025 更高 revision CAS | Spring ready、RECOVERED/EMPTY/INVALID/STALE/STORE_UNAVAILABLE/异常 | `springApplicationReadyEventTriggersRecoveryWithoutARecoveryPublication`、`startupRecoveryOnlyDelegatesAndObservesTheCompleteStatusMatrix`、`ArchitectureRulesTest.interfacesDoNotDependOnOutboundPorts` | PASS |
+| 控制面事实不伪造请求字段 | T029 mapper → `ControlPlaneAuditEvent` → audit `port.in` | 领域构造器不变量 | 来源/恢复全矩阵、publish 误返 ROLLED_BACK | `ControlPlaneAuditEventTest`、`publicationInProgressSuccessRejectionConflictAndDependencyFailureAreObserved` | PASS |
+| 审计出口缺失/失败正确处理 | unavailable/有界 publisher → `AuditRecordingService` → T029 | 单次 `tryPublish` 接纳 | missing、unavailable、saturated、throw、null、mapping failure | `AuditRecordingServiceTest`、`auditUnavailableSaturatedFailureAndExceptionNeverHideTheSourceResult`、`nullAuditResultMapsToOutletFailureAfterFactConstruction`、`mappingFailureUsesFactMappingFailureAndDoesNotCallAuditOutlet` | PASS |
+| 指标和日志低基数、无 raw JSON/异常文本泄漏 | T029 observation → Micrometer/SLF4J | counter increment / 安全结构化日志 | 敏感 raw、checksum、sourceId、出口异常文本 | `logsMetricsAndAuditNeverContainRawJsonOrHighCardinalityTags` 及异常序列测试；coordinator XML | PASS |
+| Spring 生产 bean 图可构造 | production Redis adapters/application service/T029 config | Spring context refresh | T080 缺席、外部连接不触发 | `RoutePolicyControlPlaneConfigurationTest.constructsTheProductionControlPlaneGraphWithoutTestFakesOrExternalCalls` | PASS |
+
+### Dynamic acceptance evidence status table
+
+| Acceptance evidence | Status | Evidence / reason |
+|---|---|---|
+| Authorized task IDs and dependency order | PASS | 仅 T029；T025/T028 前置完成，T030–T032 未实施 |
+| Complete requirement-to-blocker review chain | PASS | FR-003/004/037/038、NFR-004/007/008 的 provider/consumer/port/persistence/linearization/failure/test 链已重建 |
+| Ports represent all required states and recovery outcomes | PASS | publication、recovery、audit 状态矩阵完整，无契约缺口 |
+| Complete failure-sequence and cross-task tests | PASS | T029 窄完整序列通过；T032 最终跨任务证据按契约后置 |
+| Requirement-to-executed-report evidence mapping | PASS | 见上表具体方法与 Surefire XML |
+| `mvn -B -ntp clean verify` and executed reports | PASS | 2026-09-01 17:38 +08:00：159 tests，0 failure/error/skipped；JaCoCo、Spotless、SpotBugs 通过 |
+| Required per-component real-infrastructure evidence | N/A | T029 不验证 Nacos/Redis/Kafka 协议、原子性、持久化或 broker 传输语义 |
+| Cross-artifact consistency | PASS | 当前状态与 sourceReference、算法、失败归属和任务边界已同步 |
+| Independent acceptance review without CRITICAL/HIGH findings | PASS | 1 个 HIGH 已在 T029 内修复并重新验证，无剩余 CRITICAL/HIGH |
+| Authorized-scope-only change review | PASS | 仅 T029 协调器/测试/证据和当前状态；未实施 T030–T032 |
+
+报告：`target/surefire-reports/`、`target/site/jacoco/index.html`、`target/spotbugsXml.xml`。
+T029 已满足完成规则并改为 `[x]`。

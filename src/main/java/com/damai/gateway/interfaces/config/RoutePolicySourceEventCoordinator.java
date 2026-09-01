@@ -224,7 +224,10 @@ public final class RoutePolicySourceEventCoordinator {
             // 来源入站只能调用 publish；若返回回滚结果，按契约违例安全降级而不伪造发布事实。
             case ROLLED_BACK -> ControlPlaneAuditOutcome.PUBLICATION_FAILED;
         };
-        recordAudit(() -> sourceAuditEvent(event, auditOutcome, terminal));
+        // ROLLED_BACK 的 revision 属于一次回滚提交，不能伪造成来源发布的提交元数据；
+        // 该契约违例只形成依赖失败事实，保留真实 snapshot 的职责仍归发布用例。
+        RoutePolicyActivationResult auditTerminal = outcome == ActivationOutcome.ROLLED_BACK ? null : terminal;
+        recordAudit(() -> sourceAuditEvent(event, auditOutcome, auditTerminal));
     }
 
     /** 发布同步/异步异常只记录稳定分类，绝不输出异常文本或候选原文。 */

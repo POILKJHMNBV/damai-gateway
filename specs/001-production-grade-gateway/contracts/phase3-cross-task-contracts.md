@@ -2,8 +2,8 @@
 
 **Status**: Normative design contract, 2026-08-31  
 **Scope**: T025/T028 reconciliation, startup recovery, T029 source ingress, and T029/T080 audit boundary.
-**Implementation status**: T029 prerequisite domain/application audit contracts are implemented; the
-T029 coordinator and T080 Kafka adapter remain unimplemented.
+**Implementation status**: T029 coordinator and prerequisite domain/application audit contracts are
+implemented and independently accepted; the T080 Kafka adapter remains unimplemented.
 
 ## 1. Activation completion and commit receipt
 

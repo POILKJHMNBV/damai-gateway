@@ -453,3 +453,16 @@ JCS 算法、激活/水位/幂等、Nacos、持久化或 RouteDefinition。
   SpotBugs 0 bugs；Testcontainers IT 未纳入普通 verify，且因本机无 Docker 未执行。
 - 本地 `docker` 命令不可用；未运行 `verify -Preal-infra`，因此不新增真实 Redis 连通性声明。
 - T029 及后续任务保持未完成；未 commit、未 push、未运行 `$speckit-converge`。
+
+## 2026-09-01 — T029 independent acceptance
+
+本次只独立验收 T029，忽略既有复选框与前一实现者结论；未实施 T030–T032，未 commit、未 push。
+从 FR-003/004/037/038、NFR-004/007/008 重建 provider/consumer/port/persistence/
+linearization/failure-sequence/test-level 链后，确认 source-event V1、恢复入站边界、控制面审计、
+低基数观测和 Spring 生产 bean 图均有可执行证据。
+
+独立审查修复 1 个 HIGH：`publish` 误返 `ROLLED_BACK` 时不得把回滚 revision 伪装为来源发布失败
+元数据；现按 `PUBLICATION_FAILED` 记录无提交元数据的依赖失败事实，并补入完整终态矩阵测试。
+定向测试 49 个通过；最终 `mvn -B -ntp clean verify` 通过，159 tests、0 failure/error/skipped，
+JaCoCo、Spotless、SpotBugs 全部通过。T029 不验证真实 Nacos/Redis/Kafka 协议、原子性、持久化
+或 broker 传输，因此 real-infra 为 N/A。独立复审无剩余 CRITICAL/HIGH，T029 标记完成。

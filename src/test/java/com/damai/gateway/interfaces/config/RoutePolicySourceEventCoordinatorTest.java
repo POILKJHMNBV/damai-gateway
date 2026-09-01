@@ -138,6 +138,8 @@ class RoutePolicySourceEventCoordinatorTest {
                 ControlPlaneAuditOutcome.PUBLICATION_REJECTED);
         assertPublicationObservation(completed(ActivationOutcome.SOURCE_UNAVAILABLE), "SOURCE_UNAVAILABLE",
                 ControlPlaneAuditOutcome.PUBLICATION_FAILED);
+        assertPublicationObservation(completed(ActivationOutcome.ROLLED_BACK), "ROLLED_BACK",
+                ControlPlaneAuditOutcome.PUBLICATION_FAILED);
     }
 
     @Test
@@ -371,7 +373,9 @@ class RoutePolicySourceEventCoordinatorTest {
     }
 
     private static RoutePolicyPublicationResult completed(ActivationOutcome outcome) {
-        boolean success = outcome == ActivationOutcome.ACTIVATED || outcome == ActivationOutcome.UNCHANGED;
+        boolean success = outcome == ActivationOutcome.ACTIVATED
+                || outcome == ActivationOutcome.ROLLED_BACK
+                || outcome == ActivationOutcome.UNCHANGED;
         return RoutePolicyPublicationResult.completed(new RoutePolicyActivationResult(
                 outcome,
                 success ? "1.2.3" : null,
