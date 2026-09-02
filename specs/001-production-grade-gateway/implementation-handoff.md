@@ -291,3 +291,48 @@ production wiring 测试使用真实 Redis adapter 类型和 Boot auto-configura
 
 报告：`target/surefire-reports/`、`target/site/jacoco/index.html`、`target/spotbugsXml.xml`。
 T029 已满足完成规则并改为 `[x]`。
+
+## 2026-09-01 T030 cross-task contract closure — BLOCKED
+
+本切片只执行 T030 第一阶段契约闭合，不修改 Java/测试、T030 checkbox、T022–T029 描述/状态，
+不实施 T030/T031/T032。完整契约、DoR、五条 Gate 1A 字段矩阵、失败归属、Spring Gateway 4.1.4
+实证和独立验收清单位于 `contracts/t030-route-runtime-contract.md`。
+
+修改前只读分析和本机 4.1.4 bytecode 审计确认两个 HIGH blocker：
+
+1. schema 与 `GatewayRoutePolicy` 只验证 path 以 `/` 开头；Spring Gateway 的
+   `PathRoutePredicateFactory` 使用 Spring 6.1.8 `PathPatternParser.parse`，provider 合法输出
+   不是 consumer 输入集合的子集。path 若到 T030 admission 才第一次解析，T025 已完成的持久化
+   commit/application CAS 会先激活不可路由 snapshot。
+2. T025 snapshot 安装没有 revision notification seam。`RefreshRoutesEvent`/
+   `RefreshRoutesResultEvent` 不携带 revision；`CachingRouteLocator` 可完整替换或失败保旧，但
+   框架不防并发刷新乱序，T030 无法在不修改既有 application 安装路径的情况下证明
+   publication/rollback/startup recovery 与最高 revision 可见性。
+
+最小修复必须由未来用户显式授权：重开 T023（必要时连同 T022 schema/vector）建立 framework-
+neutral、有界、确定性的 Spring-compatible path grammar，并重开 T025 在 persistent commit 前
+调用该验证、在更高 revision application CAS 后调用新的 `application.port.out` 安装通知。
+通知实现与单飞刷新协调器属于 `infrastructure.gateway`，RouteDefinition adapter 属于
+`interfaces.routing`；application/domain 不依赖 Spring Gateway 类型。当前会话不得静默执行该
+修复，T030 结论为 BLOCKED。
+
+### Contract-closure status table
+
+| Acceptance evidence | Status | Evidence / reason |
+|---|---|---|
+| Authorized task IDs and dependency order | PASS | 仅 T030 第一阶段契约闭合；固定顺序 T025→T028→T029→T030→T031→T032；未改 checkbox |
+| Complete requirement-to-blocker review chain | PASS | FR-001/003/004/005 到 snapshot/query、Spring consumer、两处线性化、失败序列、测试层级和 blocker 已记录 |
+| Ports represent all required states and recovery outcomes | BLOCKED | 缺少 snapshot installed revision notification port；需显式重开 T025 最小接线 |
+| Contract composability field matrices | BLOCKED | 五条矩阵已记录，但 path provider 输出不是 Spring PathPattern consumer 输入子集 |
+| Complete failure-sequence and cross-task tests | PENDING | 候选实现前先做 fresh-session independent contract acceptance；本切片禁止写测试 |
+| Requirement-to-executed-report evidence mapping | PENDING | 具体拟用方法已命名；尚无实现/执行报告 |
+| `mvn -B -ntp clean verify` and executed reports | PASS | 2026-09-01 23:14 +08:00：162 tests，0 failure/error/skipped；JaCoCo、Spotless、SpotBugs 通过；仅证明既有测试与治理门禁通过，不解除 HIGH blocker |
+| Required per-component real-infrastructure evidence | N/A | T030 不验证 Nacos/Redis/Kafka 协议、原子性、持久化或投递，不连接外部组件 |
+| Cross-artifact consistency | PASS | 修改后只读 analyze 确认 spec/clarify/plan/data-model/tasks/contract/handoff 对 BLOCKED 状态、双线性化、失败归属、包边界和顺序一致 |
+| Independent acceptance review without CRITICAL/HIGH findings | BLOCKED | 两个 HIGH prerequisite blocker 尚未获授权修复 |
+| Authorized-scope-only change review | PASS | 仅修改用户授权的七类 SDD/contracts 文件；无 Java、测试、POM、checklist、constitution、AGENTS 或 T022–T029 task/status 变化 |
+
+刷新决定：只用 unscoped event；协调器单飞并合并最高 pending revision；成功 result 后才推进
+route-cache visible revision，失败保留旧完整表。T025 durable commit/application CAS 与 Spring
+`CachingRouteLocator` complete cache-entry swap 是两个不同线性化事实。T031 只负责 legacy path
+示例，T032 在 T030/T031 后最后执行。

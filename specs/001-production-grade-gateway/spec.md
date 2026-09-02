@@ -36,6 +36,11 @@
 
 - Q: 后续集成测试是否全部依赖 `application-real-infra.yml`？ → A: 只有需要验证 Nacos、Redis、Kafka 等真实组件语义的基础设施集成测试才必须激活 `real-infra` 并直接连接仓库所有者的本地虚拟机组件；Docker/Testcontainers 不是此类测试的完成前提。普通单元、契约、ArchUnit、WebTestClient 测试及 `mvn -B -ntp clean verify` 必须显式使用 `local`/`test` 并保持外部基础设施无关。真实组件测试必须使用唯一测试命名空间、只清理自身数据并分别报告每个组件结果，禁止清空共享 Redis、覆盖共享 Nacos 配置或删除非本测试 Kafka topic。
 
+### Session 2026-09-01 — T030 route runtime contract closure
+
+- Q: T030 能否仅从既有 `GatewayRuntimeSnapshotQuery` 映射并刷新 Spring Gateway 4.1.4 路由？ → A: 不能，当前为 HIGH blocker。既有 path 只校验以 `/` 开头，不能证明全部合法输出可被 Spring 6.1.8 `PathPatternParser` 接受，而且 T025 的 snapshot CAS 没有携带 revision 的框架无关安装通知接缝。候选实现前必须由用户显式重新授权最小 T023/T025 前置修复；本切片不修改既有 Java、任务描述或完成状态。
+- Q: T030 解阻后的 RouteDefinition 与刷新契约是什么？ → A: 仅 enabled route 一对一生成 definition；多 path 放入同一 Path predicate 作 OR；methods 固定顺序且空集合展开七种安全方法；StripPrefix 仅正数生成；空快照输出空表；每张表只查询一次 snapshot。application 成功安装后经 `application.port.out` 通知，`infrastructure.gateway` 以非 scoped `RefreshRoutesEvent` 单飞并合并最高 revision，成功 `RefreshRoutesResultEvent` 后才推进 route-cache 可见 revision，任何映射/刷新失败保留旧完整表。snapshot commit/CAS 与 route-cache swap 是两个不同线性化事实。
+
 ## 1. Scope
 
 ### 1.1 In scope
@@ -175,6 +180,7 @@
 - commit receipt 的 retention/TTL 不得短于 activation completed TTL，且必须有有限正最大条目数；容量耗尽不得静默形成无界状态或删除仍受完成记录引用的 receipt。
 - 激活操作指纹的输入为版本化、域分隔且带长度前缀的确定性字节帧：固定 V1 domain 后，每个字段均以 4-byte unsigned big-endian 长度加精确字节编码。PUBLISH 字段为模式与未经改写的原始 UTF-8 JSON；ROLLBACK 字段为模式、严格 SemVer version 与 lowercase checksum。对整帧计算 SHA-256；禁止无长度边界的字符串直接拼接。
 - `GatewayRuntimeSnapshot` 位于 application model 边界，不进入 domain；只读快照查询端口返回 `Optional<GatewayRuntimeSnapshot>`，未初始化时返回 empty，禁止制造默认策略。请求调用方必须在请求开始时只读取一次 snapshot 对象，并通过请求作用域上下文贯穿整个请求；同一请求不得反复读取底层 `AtomicReference`。
+- T030 路由运行时契约见 `contracts/t030-route-runtime-contract.md`。当前 path 合法输出集合不是 Spring PathPattern consumer 输入集合的子集，且 snapshot 安装缺少 revision 通知接缝，因此契约状态为 BLOCKED。解阻前不得实施 T030；不得把 T030 的 Spring admission 当作首次 path 校验。未来解阻后只允许显式 enabled routes，并以完整表替换 Spring route cache；映射或刷新失败保留上一张完整表，Discovery Locator 始终关闭。
 - `ReleaseTarget.versionLabel` 是可选观测元数据；`trafficPolicies` 与 `canaryPolicies` 的 map key 必须分别等于内部 `policyId`，该等式属于 schema 之后的语义校验。没有经批准的内部 CONNECT/TRACE 场景，因此路由和重试策略默认拒绝这两个方法。
 - 策略校验入站边界接收有大小上限的原始 JSON 候选文档，先返回所有 schema/语义违规，再允许构造成领域包；违规项按 `path`、`code`、`message` 升序稳定排序，不能在首个错误处短路。版本或 checksum 尚不可读时在校验结果中省略对应字段。
 - 对外 `ValidationResult` 只包含 valid、可安全读取的 version/checksum 摘要和稳定排序的违规项；可信 raw JSON 与 bundle 不进入管理响应。校验失败通过携带该安全结果的应用异常返回。

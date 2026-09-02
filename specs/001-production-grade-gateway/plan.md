@@ -164,6 +164,28 @@ Filter 顺序必须用常量和架构测试固定：
 - 由 T028 管理独立的本地完整性校验 LKG 启动灾备镜像，带 checksum；启动时 Nacos/Redis 不可用可按受限恢复策略加载；T027 的静态 source 不写入该镜像。
 - Discovery Locator 默认关闭；路由只来自已验证 bundle。
 
+### 6.5 T030 route runtime contract and blocker
+
+`contracts/t030-route-runtime-contract.md` 是 T030 的运行时契约。当前 contract closure 为
+BLOCKED：`GatewayRoutePolicy.paths`/schema 只证明以 `/` 开头，不能证明其全部输出可由
+Spring 6.1.8 `PathPatternParser` 解析；并且 T025 snapshot CAS 没有携带 revision 的
+framework-neutral 安装通知。必须由用户显式重新授权 T023（必要时 T022 schema/vector）和
+T025 的最小前置修复后，先做 fresh-session independent contract acceptance，再进入候选实现。
+
+解阻后的设计固定为：`interfaces.routing` 的 `RouteDefinitionLocator` 每张完整表只读取一次
+`GatewayRuntimeSnapshotQuery`；仅映射 enabled route，一条 policy 对应一条 definition，多 path
+置于同一 Path predicate，methods 固定顺序且空集合展开七种安全方法，StripPrefix 仅正数生成，
+empty/all-disabled 输出空表。若新增 application outbound notification port，接口位于
+`application.port.out`，实现和刷新协调器位于 `infrastructure.gateway`；application/domain 不
+依赖 Spring Gateway 类型。
+
+刷新只发布 non-scoped `RefreshRoutesEvent`。协调器只允许一个 in-flight refresh，并把并发通知
+合并到最高 revision；成功 `RefreshRoutesResultEvent` 后推进 Spring route-cache 可见 revision，
+失败保持旧完整表。T025 持久化提交/application snapshot CAS 与 `CachingRouteLocator` 完整 cache
+entry swap 是不同线性化事实。T031 只提供旧路径配置示例，T032 在 T030/T031 后最后执行；固定
+顺序为 `T025 → T028 → T029 → T030 → T031 → T032`。T030 不验证 Nacos/Redis/Kafka 真实语义，
+real-infra 为 N/A。
+
 ### 6.3 Phase 3 ownership boundaries
 
 - `T026` 的 `infrastructure.nacos.NacosRoutePolicySource` 是只读 source adapter，只返回有界 raw JSON；不构造 domain、不调用 `RoutePolicyPublicationUseCase`、不修改 runtime snapshot。Nacos 配置变更的入站 adapter 放在 `interfaces.config`，由 T029 负责把事件交给发布用例。
@@ -243,7 +265,8 @@ classpath/local 静态运维 source；T028 同时实现真实 `RuntimeSnapshotSt
 `committedAt`、历史/LKG/水位、receipt retention/容量、损坏检测和重启恢复；T029 在
 `interfaces.config` 连接来源事件与 `RoutePolicyPublicationUseCase`，并接入失败指标、日志
 和审计，不重新实现 source、校验器或 persistence。
-T030–T032 最后生成显式 RouteDefinition、提供旧路径配置示例并完成 Phase 3 集成测试。
+T030–T032 最后按 T030 显式 RouteDefinition/route-cache 刷新、T031 旧路径配置示例、T032 最终
+跨任务集成证据的顺序执行；当前 T030 受 6.5 所述 HIGH blocker 阻塞。
 每片均以 `mvn -B -ntp clean verify` 通过为停止条件。
 
 ## 7. Authentication and authorization

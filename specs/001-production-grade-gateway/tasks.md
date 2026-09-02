@@ -60,9 +60,9 @@
   | Cross-artifact consistency | PASS | spec/clarify/plan/data-model/tasks/contracts/handoff 状态与 T029 边界一致 |
   | Independent acceptance review without CRITICAL/HIGH findings | PASS | 1 个 HIGH 实现缺陷已在 T029 范围内修复并重验；无剩余 CRITICAL/HIGH |
   | Authorized-scope-only change review | PASS | 仅 T029 协调器、测试和当前状态/证据；未实施 T030–T032 |
-- [ ] T030 [US1] 实现从 `GatewayRoutePolicy` 生成 Spring `RouteDefinition`/RouteLocator 的适配器，只暴露显式白名单路由。
-- [ ] T031 [US1] 支持 `/damai/{service}/**` 与 `StripPrefix=2` 的配置示例，不硬编码具体服务。
-- [ ] T032 [US1] 在 T025、T028、T029 完成后最后编写 Phase 3 跨任务集成证据：除既有 Draft 2020-12 format、bundle schema/语义/JCS、SemVer precedence、V1 操作指纹、执行态、revision/receipt/LKG/回滚/单次 snapshot 读取与错误更新场景外，验证同一 application reference 贯穿提交与幂等完成、receipt TTL 原子覆盖、启动恢复只经 `application.port.in`、以及 T029 source-event V1 key 到 `RoutePolicyPublicationUseCase` 的端到端传递。T029 已提供的窄 source-key 金样不在本任务重复实现。
+- [ ] T030 [US1] **BLOCKED: prerequisite re-authorization required**。按 `specs/001-production-grade-gateway/contracts/t030-route-runtime-contract.md` 在 `interfaces.routing` 实现一次 snapshot 读取的显式 `RouteDefinitionLocator` 投影，并在 `infrastructure.gateway` 实现 application 安装通知、non-scoped `RefreshRoutesEvent` 单飞/最高 revision 合并、`RefreshRoutesResultEvent` 结果关联和完整 route-cache 替换；仅 enabled route 一对一映射，多 path 为一个 OR Path predicate，methods 固定顺序且 empty 展开七种安全方法，StripPrefix 仅正数生成，empty/all-disabled 输出空表，Discovery Locator 始终 disabled。使用 production bean graph、实际 `RoutePredicateHandlerMapping`/`WebTestClient` 和契约中命名的方法证明 publication/rollback/recovery、stale/duplicate/concurrent revision、mapping/refresh failure 只暴露完整旧表或完整新表。候选实现前必须先由用户显式重新授权并完成 T023（必要时 T022）path grammar 与 T025 提交前校验/安装通知最小修复，再通过 fresh-session independent contract acceptance；当前不得实施且 checkbox 保持 `[ ]`。real-infra N/A。
+- [ ] T031 [US1] 在独立示例配置与相应验证中证明 `/damai/{service}/**` + `StripPrefix=2` 可由 T030 契约映射，不硬编码具体服务；本任务只负责配置示例和证明，不实现或承担 snapshot 通知、Spring refresh、route-cache swap 或并发 revision 协调，必须在 T030 完成后执行。
+- [ ] T032 [US1] 在 T030、T031 完成后最后编写 Phase 3 跨任务集成证据：除既有 Draft 2020-12 format、bundle schema/语义/JCS、SemVer precedence、V1 操作指纹、执行态、revision/receipt/LKG/回滚/单次 snapshot 读取与错误更新场景外，验证同一 application reference 贯穿提交与幂等完成、receipt TTL 原子覆盖、启动恢复只经 `application.port.in`、T029 source-event V1 key 到 `RoutePolicyPublicationUseCase` 的端到端传递，以及 T030 从已安装 revision 到 Spring 完整 route-cache swap、失败保旧表和 T031 legacy path 的真实请求匹配。T029/T030 已提供的窄测试不在本任务重复实现。
 
 ## Phase 4 — HTTP boundary, error model and observability baseline [US2][US7]
 
@@ -199,7 +199,7 @@
 - T001–T010 是全部工作的前置。
 - T011–T021 为所有业务 phase 的领域/端口基础。
 - T022–T032 路由 snapshot 完成后，后续 Filter 才可从稳定 policy 读取配置；T026/T027 只提供 source，T028 只提供两个真实 store adapter，T029 才把来源事件接入发布用例与失败观测。
-- Phase 3 校正后的顺序为 T025 → T028 → T029 → T032：T029 提供 source-event V1 key 的窄金样，T032 最后提供跨任务集成证据；不得以“先做 T032”为 T029 的前置条件。
+- Phase 3 校正后的顺序为 T025 → T028 → T029 → T030 → T031 → T032：T029 提供 source-event V1 key 的窄金样；T030 完成显式 RouteDefinition 与完整 route-cache 刷新；T031 只完成旧路径配置示例；T032 最后提供跨任务集成证据。当前 T030 受 path grammar 与 snapshot 安装通知 HIGH blocker 阻塞，必须先取得用户对既有前置任务最小修复的显式重新授权。
 - T033–T045 HTTP 边界必须先于认证和 crypto 上线。
 - T046–T056 必须先于 T057–T070 中依赖 principal/channel 的策略。
 - T071–T091 可以在认证/crypto 完成后由不同 Agent 并行开发，但共享 Filter 顺序和 Problem Details 契约。

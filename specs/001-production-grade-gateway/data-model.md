@@ -43,6 +43,29 @@ Checksum canonicalization does not inject JSON Schema defaults: omitted optional
 路由 methods 的空集合表示所有安全方法；CONNECT 和 TRACE 没有经批准的内部使用场景，
 因此默认拒绝，不能通过 schema 或领域模型进入路由/重试策略。
 
+### T030 Spring route runtime projection
+
+`GatewayRoutePolicy` 到 Spring `RouteDefinition` 是 adapter projection，不向 domain 引入 Spring
+类型。仅 `enabled=true` 投影；一个 policy 对应一个 definition；`routeId`、`URI`、`order` 精确
+映射。所有 paths 必须作为一个 Path predicate 的参数以表达 OR；methods 作为一个 Method
+predicate，并按 `GET, HEAD, OPTIONS, POST, PUT, PATCH, DELETE` 固定顺序输出，空集合展开全部
+七种安全方法。`stripPrefix=0` 不生成 filter，正数生成一个同值 `StripPrefix` filter。
+
+`GatewayRouteTableCandidate` 是契约层概念而非新增 domain 类型：它绑定一次
+`GatewayRuntimeSnapshotQuery` 读取所得的 revision 与完整、有序 RouteDefinition 集合。empty
+snapshot、空 routes 或全部 disabled 形成合法空表。映射失败没有 candidate，不得以空表或部分
+表替换上一张可用表。
+
+`GatewayRouteCacheRevision` 表示 Spring route cache 已成功完整替换后可见的 revision，与
+`GatewayRuntimeSnapshot.revision` 不同。前者只在 successful `RefreshRoutesResultEvent` 后推进；
+后者在 T025 application snapshot CAS 后可查询。并发刷新必须单飞并合并最高 revision，防止
+route cache 倒退。
+
+当前 projection 契约为 BLOCKED：既有 path 值域只要求以 `/` 开头，不是 Spring 6.1.8
+PathPattern grammar 的可证明子集；且 snapshot 安装没有 revision notification seam。最小修复
+归属和五条 Gate 1A 矩阵见 `contracts/t030-route-runtime-contract.md`。在该 blocker 解除前不得
+创建上述 production adapter 或端口。
+
 ## 3. Access security model
 
 ### AuthenticationMode
